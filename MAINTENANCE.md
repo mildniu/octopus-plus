@@ -48,6 +48,21 @@ for suite in discovery sync matrix native; do
 done
 ```
 
-## 升级注意事项
+## 构建和发布
 
-本分支继承了指向 Hureru Releases 的程序内更新器。使用界面的在线升级会有覆盖自定义修复的风险。升级时先合并源码并验证，从通过测试的 `custom` 提交自行构建，保留原二进制和数据库备份。上游的标签工作流也包含从 dev 合并到 master 的逻辑，发布自有版本前应先检查这些工作流。
+默认分支为 `custom`。普通提交和合并请求运行 CI。手动运行 [Octopus Plus release](https://github.com/mildniu/octopus-plus/actions/workflows/release.yaml) 可验证前端、Go 测试及八种平台的 ZIP，手动运行不会发布。
+
+发布时在已测试的 custom 提交上推送独立的版本标签，格式为 `v主版本.次版本.修订号-plus.构建序号`。例如，基于 v0.8.48 的第一版使用 `v0.8.48-plus.1`，第二版使用 `v0.8.48-plus.2`。只推送本次标签，避免将同步上游得到的其他标签一起推送。
+
+```bash
+git switch custom
+git pull --ff-only origin custom
+git tag v0.8.48-plus.2
+git push origin refs/tags/v0.8.48-plus.2
+```
+
+[正式发布页](https://github.com/mildniu/octopus-plus/releases) 提供八个 ZIP 和 SHA256SUMS。测试与构建全部通过后，工作流使用仓库的 GITHUB_TOKEN 发布安装包，再将 Debian 和 Alpine 镜像推送到 ghcr.io/mildniu/octopus-plus。镜像使用版本号及 latest 标签，Alpine 版本在标签末尾加 -alpine。首次发布后请核对 GHCR 包的访问权限。
+
+程序内更新检查本仓库的 latest 正式版，只接受 Plus 标签。更新器通过 GitHub Releases API 获取当前平台的安装包 ID、大小和 SHA-256，校验后替换程序。升级前应单独备份数据库和当前程序。仍使用旧更新地址的实例需要首次手动替换程序。Docker 部署应拉取新镜像并重建容器。
+
+同步上游后，重点检查 internal/conf/version.go、internal/update、web/src/lib/info.ts 和 .github/workflows，保留本仓库地址和标签策略。不要重新引入按上游标签强推 master 的工作流。

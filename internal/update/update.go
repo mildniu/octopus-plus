@@ -4,12 +4,15 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,149 +22,198 @@ import (
 )
 
 const (
-	updateUrl    = "https://github.com/Hureru/octopus/releases/latest/download"
-	updateApiUrl = "https://api.github.com/repos/Hureru/octopus/releases/latest"
+	releasesAPI   = "https://api.github.com/repos/" + conf.Repository + "/releases"
+	maxArchive    = 160 << 20
+	maxExecutable = 256 << 20
+)
+
+var (
+	githubPAT = os.Getenv(strings.ToUpper(conf.APP_NAME) + "_GITHUB_PAT")
+	plusTag   = regexp.MustCompile(`^v([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})-plus\.([0-9]{1,9})$`)
 )
 
 type LatestInfo struct {
-	TagName     string `json:"tag_name"`
-	PublishedAt string `json:"published_at"`
-	Body        string `json:"body"`
-	Message     string `json:"message"`
+	TagName         string `json:"tag_name"`
+	PublishedAt     string `json:"published_at"`
+	Body            string `json:"body"`
+	Message         string `json:"message"`
+	UpdateAvailable bool   `json:"update_available"`
 }
 
-var github_pat = os.Getenv(strings.ToUpper(conf.APP_NAME) + "_GITHUB_PAT")
+type releaseAsset struct {
+	ID     int64  `json:"id"`
+	Name   string `json:"name"`
+	Digest string `json:"digest"`
+	Size   int64  `json:"size"`
+}
 
-// doRequestWithFallback performs an HTTP GET request, first without proxy, then with proxy if failed.
-func doRequestWithFallback(url string) ([]byte, error) {
-	data, err := doRequest(url, false)
-	if err == nil {
-		return data, nil
+type release struct {
+	LatestInfo
+	Prerelease bool           `json:"prerelease"`
+	Draft      bool           `json:"draft"`
+	Assets     []releaseAsset `json:"assets"`
+}
+
+// Compare upstream version components and then the fork's own build counter.
+func newer(current, tag string) bool {
+	next := plusTag.FindStringSubmatch(tag)
+	if next == nil {
+		return false
 	}
-	log.Warnf("direct request failed, trying with proxy: %v", err)
-	return doRequest(url, true)
+	prev := plusTag.FindStringSubmatch(current)
+	if prev == nil {
+		return true
+	}
+	for i := 1; i < len(next); i++ {
+		a, _ := strconv.Atoi(next[i])
+		b, _ := strconv.Atoi(prev[i])
+		if a != b {
+			return a > b
+		}
+	}
+	return false
 }
 
-func doRequest(url string, useProxy bool) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+func request(path, accept string, limit int64, proxy bool) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-
-	hc, err := client.GetHTTPClientSystemProxy(useProxy)
+	hc, err := client.GetHTTPClientSystemProxy(proxy)
 	if err != nil {
 		return nil, err
 	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, releasesAPI+path, nil)
 	if err != nil {
-		log.Debugf("new request failed: %v", err)
 		return nil, err
 	}
-
-	if github_pat != "" {
-		req.Header.Set("Authorization", "Bearer "+github_pat)
+	req.Header.Set("Accept", accept)
+	if githubPAT != "" {
+		req.Header.Set("Authorization", "Bearer "+githubPAT)
 	}
-
 	resp, err := hc.Do(req)
 	if err != nil {
-		log.Debugf("request failed: %v", err)
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("GitHub release request returned HTTP %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("GitHub release response exceeds size limit")
+	}
+	return data, err
+}
 
-	data, err := io.ReadAll(resp.Body)
+func fetch(path, accept string, limit int64) ([]byte, error) {
+	data, err := request(path, accept, limit, false)
+	if err == nil {
+		return data, nil
+	}
+	log.Debugf("direct release request failed, trying proxy")
+	if data, proxyErr := request(path, accept, limit, true); proxyErr == nil {
+		return data, nil
+	}
+	return nil, err
+}
+
+func latestRelease() (*release, error) {
+	body, err := fetch("/latest", "application/vnd.github+json", 4<<20)
 	if err != nil {
-		log.Debugf("read body failed: %v", err)
 		return nil, err
 	}
-	return data, nil
+	var r release
+	if err := json.Unmarshal(body, &r); err != nil {
+		return nil, err
+	}
+	if r.Draft || r.Prerelease || !plusTag.MatchString(r.TagName) {
+		return nil, fmt.Errorf("invalid Octopus Plus release")
+	}
+	r.UpdateAvailable = newer(conf.Version, r.TagName)
+	return &r, nil
 }
 
 func GetLatestInfo() (*LatestInfo, error) {
-	body, err := doRequestWithFallback(updateApiUrl)
+	r, err := latestRelease()
 	if err != nil {
 		return nil, err
 	}
-
-	var latestInfo LatestInfo
-	if err := json.Unmarshal(body, &latestInfo); err != nil {
-		log.Debugf("unmarshal body failed: %v", err)
-		return nil, err
-	}
-	if latestInfo.Message != "" {
-		return nil, fmt.Errorf("failed to get latest info: %s", latestInfo.Message)
-	}
-	return &latestInfo, nil
+	return &r.LatestInfo, nil
 }
 
-func unzip(data []byte, dest string) error {
-	r, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
-	if err != nil {
-		log.Debugf("new zip reader failed: %v", err)
-		return err
-	}
-
-	for _, f := range r.File {
-		fpath := filepath.Join(dest, f.Name)
-
-		if !isPathInDest(fpath, dest) {
-			log.Debugf("invalid file path: %s", fpath)
-			return fmt.Errorf("invalid file path: %s", fpath)
-		}
-
-		info := f.FileInfo()
-		if info.IsDir() {
-			os.MkdirAll(fpath, os.ModePerm)
+func (r *release) download(filename string) ([]byte, error) {
+	for _, a := range r.Assets {
+		if a.Name != filename {
 			continue
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			continue
+		if a.ID <= 0 || a.Size <= 0 || a.Size > maxArchive || !strings.HasPrefix(a.Digest, "sha256:") {
+			return nil, fmt.Errorf("missing or invalid release asset metadata")
 		}
-
-		if err := extractFile(f, fpath); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func extractFile(f *zip.File, fpath string) error {
-	if err := os.MkdirAll(filepath.Dir(fpath), os.ModePerm); err != nil {
-		log.Debugf("mkdir all failed: %v", err)
-		return err
-	}
-
-	outFile, err := os.OpenFile(fpath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, f.Mode().Perm())
-	if err != nil {
-		if err = os.Remove(fpath); err != nil {
-			log.Debugf("remove file failed: %v", err)
-			return err
-		}
-		outFile, err = os.OpenFile(fpath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, f.Mode())
+		// Bind the download to this exact release even if latest changes in between.
+		data, err := fetch("/assets/"+strconv.FormatInt(a.ID, 10), "application/octet-stream", a.Size)
 		if err != nil {
-			log.Debugf("open file failed: %v", err)
-			return err
+			return nil, err
 		}
+		if err := a.verify(data); err != nil {
+			return nil, err
+		}
+		return data, nil
 	}
-	defer outFile.Close()
+	return nil, fmt.Errorf("release %s does not contain %s", r.TagName, filename)
+}
 
-	rc, err := f.Open()
-	if err != nil {
-		log.Debugf("open file failed: %v", err)
-		return err
-	}
-	defer rc.Close()
-
-	if _, err = io.Copy(outFile, rc); err != nil {
-		log.Debugf("copy failed: %v", err)
-		return err
+func (a releaseAsset) verify(data []byte) error {
+	if int64(len(data)) != a.Size || fmt.Sprintf("sha256:%x", sha256.Sum256(data)) != a.Digest {
+		return fmt.Errorf("release archive size or SHA-256 mismatch")
 	}
 	return nil
 }
 
-func isPathInDest(fpath, dest string) bool {
-	rel, err := filepath.Rel(dest, fpath)
+// Stage only the expected executable beside the live binary. Never extract
+// release documentation over files in the installation directory.
+func installArchive(data []byte, execPath, entry string) error {
+	z, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
-		return false
+		return err
 	}
-	return filepath.IsLocal(rel)
+	var exe *zip.File
+	for _, f := range z.File {
+		if f.Name != entry {
+			continue
+		}
+		if exe != nil || !f.Mode().IsRegular() || f.UncompressedSize64 == 0 || f.UncompressedSize64 > maxExecutable {
+			return fmt.Errorf("invalid executable in release archive")
+		}
+		exe = f
+	}
+	if exe == nil {
+		return fmt.Errorf("release archive is missing %s", entry)
+	}
+	in, err := exe.Open()
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp, err := os.CreateTemp(filepath.Dir(execPath), ".octopus-update-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	defer tmp.Close()
+	n, err := io.Copy(tmp, io.LimitReader(in, maxExecutable+1))
+	if err != nil {
+		return err
+	}
+	if n != int64(exe.UncompressedSize64) {
+		return fmt.Errorf("invalid executable length")
+	}
+	if err := tmp.Chmod(0755); err != nil {
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), execPath)
 }

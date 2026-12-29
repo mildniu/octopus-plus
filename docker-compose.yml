@@ -1,6 +1,6 @@
 services:
   octopus:
-    image: hureru/octopus
+    image: ghcr.io/mildniu/octopus-plus:latest
     ports:
        - '8080:8080'
     volumes:      

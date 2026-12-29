@@ -4,43 +4,48 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"syscall"
 
 	"github.com/bestruirui/octopus/internal/utils/log"
 	"github.com/bestruirui/octopus/internal/utils/shutdown"
 )
 
-func UpdateCore() error {
-	log.Infof("start update core")
+var updating atomic.Bool
 
+func UpdateCore() error {
+	if !updating.CompareAndSwap(false, true) {
+		return fmt.Errorf("update already running")
+	}
+	defer updating.Store(false)
 	filename, err := getDownloadFilename()
 	if err != nil {
-		log.Warnf("update core failed: %v", err)
 		return err
 	}
-
-	downloadUrl := updateUrl + "/" + filename
-	log.Infof("download url: %s", downloadUrl)
-	data, err := doRequestWithFallback(downloadUrl)
+	r, err := latestRelease()
 	if err != nil {
-		log.Warnf("download failed: %v", err)
 		return err
 	}
-
+	if !r.UpdateAvailable {
+		return fmt.Errorf("no newer Octopus Plus release")
+	}
+	data, err := r.download(filename)
+	if err != nil {
+		return err
+	}
 	execPath, err := os.Executable()
 	if err != nil {
-		log.Warnf("get executable path failed: %v", err)
 		return err
 	}
-
-	if err := unzip(data, filepath.Dir(execPath)); err != nil {
-		log.Warnf("unzip failed: %v", err)
+	entry := "octopus"
+	if runtime.GOOS == "windows" {
+		entry += ".exe"
+	}
+	if err := installArchive(data, execPath, entry); err != nil {
 		return err
 	}
-
-	log.Infof("update core success")
+	log.Infof("installed Octopus Plus %s", r.TagName)
 	go restartExecutable(execPath)
 	return nil
 }

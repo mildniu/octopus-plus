@@ -30,23 +30,18 @@ jobs:
           go-version-file: go.mod
           cache-dependency-path: go.sum
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
         with:
-          version: latest
+          node-version: 24
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Setup pnpm
+        run: npm install --global pnpm@12.31.0
 
       - name: Build frontend
         working-directory: web
         run: |
           pnpm install --frozen-lockfile
-          NEXT_PUBLIC_APP_VERSION="$(git describe --tags --abbrev=0 2>/dev/null || echo 'dev')" pnpm build
+          NEXT_PUBLIC_APP_VERSION="$(git describe --tags --match 'v*-plus.*' --exact-match 2>/dev/null || echo 'dev')" pnpm build
 
       - name: Embed frontend into static
         run: |
@@ -58,11 +53,11 @@ jobs:
           set -e
           mkdir -p build/bin build/docker/linux/amd64 build/docker/linux/arm64
           BUILD_TIME="$(TZ='Asia/Shanghai' date +'%F %T %z')"
-          GIT_VERSION="$(git describe --tags --abbrev=0 2>/dev/null || echo 'dev')"
+          GIT_VERSION="$(git describe --tags --match 'v*-plus.*' --exact-match 2>/dev/null || echo 'dev')"
           COMMIT_ID="$(git rev-parse --short HEAD)"
           LDFLAGS="-X 'github.com/bestruirui/octopus/internal/conf.Version=${GIT_VERSION}' \
                    -X 'github.com/bestruirui/octopus/internal/conf.BuildTime=${BUILD_TIME}' \
-                   -X 'github.com/bestruirui/octopus/internal/conf.Author=hureru' \
+                   -X 'github.com/bestruirui/octopus/internal/conf.Author=mildniu' \
                    -X 'github.com/bestruirui/octopus/internal/conf.Commit=${COMMIT_ID}' \
                    -s -w"
 

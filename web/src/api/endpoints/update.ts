@@ -7,6 +7,7 @@ import { logger } from '@/lib/logger';
  */
 export interface LatestInfo {
     tag_name: string;
+    update_available: boolean;
     published_at: string;
     body: string;
     message: string;
