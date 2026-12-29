@@ -115,6 +115,7 @@ type relayRequest struct {
 	// heartbeat 管理可选的上游流建立前延迟心跳；默认 no-op。
 	heartbeat *earlyHeartbeat
 
+	compatRetry          bool // at most one extra HTTP request per incoming operation
 	streamPayloadWritten atomic.Bool
 	responseCollected    atomic.Bool
 }
@@ -136,10 +137,12 @@ type relayAttempt struct {
 	usedKey              dbmodel.ChannelKey
 	firstTokenTimeOutSec int
 	firstTokenBudget     *firstTokenBudget
+	inferredNative       bool
 	retryAfter           time.Duration // forward() 提取后暂存
 
 	// rawOutputItems 是直通时从上游原始事件里收集的 Responses 输出条目，续传回放要原样带回去。
-	rawOutputItems json.RawMessage
+	rawOutputItems  json.RawMessage
+	omitReferenceAt *int
 }
 
 // attemptResult 封装单次尝试的结果

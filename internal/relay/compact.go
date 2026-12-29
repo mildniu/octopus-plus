@@ -91,6 +91,7 @@ func HandleResponsesCompact(c *gin.Context) {
 	iter.OnChange = metrics.PublishProgress
 	defer metrics.DropLive()
 
+	tryInferredNative := lacksNativeResponses(c.Request.Context(), group)
 	var lastErr error
 	var lastStatusCode int
 	var lastRetryAfter time.Duration
@@ -122,6 +123,10 @@ func HandleResponsesCompact(c *gin.Context) {
 		if !channel.Enabled {
 			iter.Skip(channel.ID, 0, channel.Name, "channel disabled")
 			continue
+		}
+		inferredNative := false
+		if tryInferredNative && requestModel == item.ModelName {
+			channel, inferredNative = nativeCandidate(c.Request.Context(), channel, item.ModelName)
 		}
 		if !supportsResponsesCompact(channel.Type) {
 			iter.Skip(channel.ID, 0, channel.Name, "channel type not compatible with responses compact")
@@ -167,7 +172,7 @@ func HandleResponsesCompact(c *gin.Context) {
 				}
 			}
 
-			statusCode, retryAfter, attemptErr = forwardResponsesCompact(c, metrics, iter, channel, usedKey, body)
+			statusCode, retryAfter, attemptErr = forwardResponsesCompact(c, metrics, iter, channel, usedKey, body, inferredNative)
 			if attemptErr == nil {
 				success = true
 				break
@@ -191,9 +196,11 @@ func HandleResponsesCompact(c *gin.Context) {
 		}
 
 		op.StatsChannelUpdate(channel.ID, dbmodel.StatsMetrics{RequestFailed: 1})
-		failureKind := circuitFailureKind(group.RetryEnabled, statusCode)
-		balancer.RecordFailure(channel.ID, usedKey.ID, requestModel, failureKind)
-		outlierwindow.Report(channel.ID, false, statusCode, time.Now())
+		if !inferredNative {
+			failureKind := circuitFailureKind(group.RetryEnabled, statusCode)
+			balancer.RecordFailure(channel.ID, usedKey.ID, requestModel, failureKind)
+			outlierwindow.Report(channel.ID, false, statusCode, time.Now())
+		}
 		lastErr = attemptErr
 		lastStatusCode = statusCode
 		lastRetryAfter = retryAfter
@@ -227,7 +234,7 @@ func supportsResponsesCompact(channelType outbound.OutboundType) bool {
 	}
 }
 
-func forwardResponsesCompact(c *gin.Context, metrics *RelayMetrics, iter *balancer.Iterator, channel *dbmodel.Channel, usedKey dbmodel.ChannelKey, requestBody []byte) (int, time.Duration, error) {
+func forwardResponsesCompact(c *gin.Context, metrics *RelayMetrics, iter *balancer.Iterator, channel *dbmodel.Channel, usedKey dbmodel.ChannelKey, requestBody []byte, inferredNative bool) (int, time.Duration, error) {
 	span := iter.StartAttempt(channel.ID, usedKey.ID, channel.Name)
 	request, err := buildResponsesCompactRequest(c.Request.Context(), channel, usedKey.ChannelKey, requestBody)
 	if err != nil {
@@ -257,6 +264,14 @@ func forwardResponsesCompact(c *gin.Context, metrics *RelayMetrics, iter *balanc
 		return statusCode, retryAfter, fmt.Errorf("upstream error: %d: %s", response.StatusCode, string(body))
 	}
 
+	if inferredNative {
+		var envelope struct{ Object string }
+		if json.Unmarshal(body, &envelope) != nil || envelope.Object != "response.compaction" {
+			err := fmt.Errorf("inferred Responses compact endpoint returned an invalid response")
+			span.End(dbmodel.AttemptFailed, response.StatusCode, err.Error())
+			return 0, 0, err
+		}
+	}
 	copyProxyResponseHeaders(c.Writer.Header(), response.Header)
 	contentType := response.Header.Get("Content-Type")
 	if strings.TrimSpace(contentType) == "" {

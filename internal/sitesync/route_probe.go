@@ -540,6 +540,8 @@ func mapSupportedEndpointType(value string) (model.SiteModelRouteType, bool) {
 	case normalized == "responses",
 		normalized == "response",
 		normalized == "openai/responses",
+		normalized == "openai-response", normalized == "openai-responses",
+		normalized == "openai_response", normalized == "openai_responses",
 		strings.Contains(normalized, "/v1/responses"):
 		return model.SiteModelRouteTypeOpenAIResponse, true
 	case normalized == "messages",

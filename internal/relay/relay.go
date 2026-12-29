@@ -146,6 +146,7 @@ func Handler(inboundType inbound.InboundType, c *gin.Context) {
 	}
 	responsesPassthroughRequired := internalRequest.HasOpenAIResponsesPassthrough()
 	responsesPassthroughCapableFound := false
+	tryInferredNative := responsesPassthroughRequired && lacksNativeResponses(c.Request.Context(), group)
 
 	// 请求级上下文
 	req := &relayRequest{
@@ -196,6 +197,10 @@ func Handler(inboundType inbound.InboundType, c *gin.Context) {
 		if !channel.Enabled {
 			iter.Skip(channel.ID, 0, channel.Name, "channel disabled")
 			continue
+		}
+		inferredNative := false
+		if tryInferredNative {
+			channel, inferredNative = nativeCandidate(c.Request.Context(), channel, item.ModelName)
 		}
 		if responsesPassthroughRequired {
 			if channel.Type == outbound.OutboundTypeOpenAIResponse {
@@ -280,6 +285,7 @@ func Handler(inboundType inbound.InboundType, c *gin.Context) {
 				channel:              channel,
 				usedKey:              usedKey,
 				firstTokenTimeOutSec: group.FirstTokenTimeOut,
+				inferredNative:       inferredNative,
 			}
 
 			result = ra.attempt()
@@ -289,11 +295,13 @@ func Handler(inboundType inbound.InboundType, c *gin.Context) {
 		}
 
 		// 同通道重试耗尽后记录熔断器失败
-		if !result.Success && !result.Written && !result.Canceled && !result.ResetConversation {
+		// A missing native endpoint says nothing about Chat availability.
+		// Never persist errors from this request-local choice as a learned route.
+		if !inferredNative && !result.Success && !result.Written && !result.Canceled && !result.ResetConversation {
 			failureKind := circuitFailureKind(group.RetryEnabled, result.StatusCode)
 			balancer.RecordFailure(channel.ID, usedKey.ID, internalRequest.Model, failureKind)
 			outlierwindow.Report(channel.ID, false, result.StatusCode, time.Now())
-			if failureKind == balancer.FailureHard {
+			if failureKind == balancer.FailureHard && !req.compatRetry && result.StatusCode == http.StatusBadRequest {
 				maybeLearnManagedRoute(c.Request.Context(), channel.ID, internalRequest.Model, inboundType, result.Err)
 			}
 		}
@@ -542,7 +550,7 @@ func (ra *relayAttempt) clientRequestHeaders() http.Header {
 
 // forwardViaHTTP forwards the request using traditional HTTP.
 // 同协议渠道（如 Anthropic→Anthropic、Responses→Responses）直接转发原始请求，只改 model。
-func (ra *relayAttempt) forwardViaHTTP(ctx context.Context) (int, error) {
+func (ra *relayAttempt) forwardHTTPOnce(ctx context.Context) (int, error) {
 	if pt, ok := ra.outAdapter.(model.PassthroughCapable); ok &&
 		len(ra.rawBody) > 0 &&
 		pt.CanPassthrough(ra.internalRequest.RawAPIFormat) {
@@ -592,7 +600,7 @@ func (ra *relayAttempt) forwardViaHTTPPassthrough(ctx context.Context, pt model.
 		body, _ := io.ReadAll(response.Body)
 		statusCode := normalizeUpstreamStatusCode(response.StatusCode, string(body))
 		log.Warnf("upstream error from channel %s: status=%d, body=%s", ra.channel.Name, response.StatusCode, string(body))
-		return statusCode, fmt.Errorf("upstream error: %d: %s", response.StatusCode, string(body))
+		return statusCode, &rejectedEndpoint{status: response.StatusCode, body: string(body)}
 	}
 
 	// Get passthrough config
@@ -619,6 +627,12 @@ func (ra *relayAttempt) handleResponsePassthrough(ctx context.Context, response 
 	if contentType == "" {
 		contentType = "application/json"
 	}
+	if ra.inferredNative {
+		var envelope struct{ Object string }
+		if json.Unmarshal(body, &envelope) != nil || envelope.Object != "response" {
+			return fmt.Errorf("inferred Responses endpoint returned an invalid response")
+		}
+	}
 	ra.c.Data(http.StatusOK, contentType, body)
 
 	// Sidecar metrics parse
@@ -642,7 +656,7 @@ func (ra *relayAttempt) handleResponsePassthrough(ctx context.Context, response 
 func (ra *relayAttempt) forwardViaHTTPStandard(ctx context.Context) (int, error) {
 	outboundRequest, err := ra.outAdapter.TransformRequest(
 		ctx,
-		ra.internalRequest,
+		cloneInternalRequest(ra.internalRequest),
 		ra.channel.GetBaseUrl(),
 		ra.usedKey.ChannelKey,
 	)
@@ -654,6 +668,13 @@ func (ra *relayAttempt) forwardViaHTTPStandard(ctx context.Context) (int, error)
 		return 0, err
 	}
 
+	if ra.omitReferenceAt != nil {
+		body, ok := removeGeneratedReferences(outboundRequest, *ra.omitReferenceAt)
+		if !ok {
+			return 400, fmt.Errorf("unable to safely adapt function_call_output")
+		}
+		ra.metrics.SetTransportRequestPayload(body, ra.internalRequest.Model)
+	}
 	// 复制请求头
 	ra.copyHeaders(outboundRequest)
 	if ra.channel.Type == outbound.OutboundTypeOpenAIResponse {
@@ -676,7 +697,7 @@ func (ra *relayAttempt) forwardViaHTTPStandard(ctx context.Context) (int, error)
 		}
 		statusCode := normalizeUpstreamStatusCode(response.StatusCode, string(body))
 		log.Warnf("upstream error from channel %s: status=%d, body=%s", ra.channel.Name, response.StatusCode, string(body))
-		return statusCode, fmt.Errorf("upstream error: %d: %s", response.StatusCode, string(body))
+		return statusCode, &rejectedEndpoint{status: response.StatusCode, body: string(body)}
 	}
 
 	// 处理响应
@@ -847,8 +868,15 @@ func (ra *relayAttempt) handleStreamResponseV2(ctx context.Context, response *ht
 	ra.heartbeat.Hand()
 
 	// Build transform function
+	chatClient := ra.internalRequest != nil && ra.internalRequest.RawAPIFormat == model.APIFormatOpenAIChatCompletion
+	const chatDone = "data: [DONE]\n\n"
+	doneSent := false
 	transform := func(ctx context.Context, data []byte) ([]byte, error) {
-		return ra.transformStreamData(ctx, string(data))
+		out, err := ra.transformStreamData(ctx, string(data))
+		if chatClient && bytes.Equal(out, []byte(chatDone)) {
+			doneSent = true
+		}
+		return out, err
 	}
 
 	// Determine first token timeout
@@ -877,6 +905,18 @@ func (ra *relayAttempt) handleStreamResponseV2(ctx context.Context, response *ht
 	// Track payload written for metrics collection
 	if processor.PayloadWritten() {
 		ra.streamPayloadWritten.Store(true)
+		// Non-Chat providers end with a provider-specific event. Only add
+		// the Chat sentinel on clean EOF after all choices have finished.
+		if err == nil && chatClient && !doneSent && ctx.Err() == nil {
+			ra.collectResponse()
+			if ra.metrics != nil && streamResponseComplete(ra.metrics.InternalResponse) {
+				writer := ra.getStreamWriter()
+				if _, writeErr := writer.Write([]byte(chatDone)); writeErr != nil {
+					return writeErr
+				}
+				writer.Flush()
+			}
+		}
 	}
 
 	// Handle first token timeout specifically

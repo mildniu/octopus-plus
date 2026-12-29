@@ -395,6 +395,7 @@ func runWSRelay(ctx context.Context, req *relayRequest, group *dbmodel.Group) ws
 	// 和 HTTP 入站一致：请求里有转换不了的原生工具或条目时，只能走 OpenAI Responses 渠道
 	nativeRequired := req.internalRequest.HasOpenAIResponsesPassthrough()
 	nativeChannelFound := false
+	tryInferredNative := nativeRequired && lacksNativeResponses(ctx, *group)
 
 	for req.iter.Next() {
 		select {
@@ -414,6 +415,10 @@ func runWSRelay(ctx context.Context, req *relayRequest, group *dbmodel.Group) ws
 		if !channel.Enabled {
 			req.iter.Skip(channel.ID, 0, channel.Name, "channel disabled")
 			continue
+		}
+		inferredNative := false
+		if tryInferredNative {
+			channel, inferredNative = nativeCandidate(ctx, channel, item.ModelName)
 		}
 		if nativeRequired {
 			if channel.Type != outbound.OutboundTypeOpenAIResponse {
@@ -483,6 +488,7 @@ func runWSRelay(ctx context.Context, req *relayRequest, group *dbmodel.Group) ws
 				channel:              channel,
 				usedKey:              usedKey,
 				firstTokenTimeOutSec: group.FirstTokenTimeOut,
+				inferredNative:       inferredNative,
 			}
 
 			result = ra.attempt()
@@ -492,11 +498,13 @@ func runWSRelay(ctx context.Context, req *relayRequest, group *dbmodel.Group) ws
 		}
 
 		// 下面这一段和 HTTP 入站的 Handler 一样
-		if !result.Success && !result.Written && !result.Canceled && !result.ResetConversation {
+		// A missing native endpoint says nothing about Chat availability.
+		// Never persist errors from this request-local choice as a learned route.
+		if !inferredNative && !result.Success && !result.Written && !result.Canceled && !result.ResetConversation {
 			failureKind := circuitFailureKind(group.RetryEnabled, result.StatusCode)
 			balancer.RecordFailure(channel.ID, usedKey.ID, req.internalRequest.Model, failureKind)
 			outlierwindow.Report(channel.ID, false, result.StatusCode, time.Now())
-			if failureKind == balancer.FailureHard {
+			if failureKind == balancer.FailureHard && !req.compatRetry && result.StatusCode == http.StatusBadRequest {
 				maybeLearnManagedRoute(ctx, channel.ID, req.internalRequest.Model, inbound.InboundTypeOpenAIResponse, result.Err)
 			}
 		}
