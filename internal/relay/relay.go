@@ -298,6 +298,7 @@ func Handler(inboundType inbound.InboundType, c *gin.Context) {
 		// A missing native endpoint says nothing about Chat availability.
 		// Never persist errors from this request-local choice as a learned route.
 		if !inferredNative && !result.Success && !result.Written && !result.Canceled && !result.ResetConversation {
+			balancer.RecordOutcome(channel.ID, item.ModelName, dbmodel.AttemptFailed, result.StatusCode)
 			failureKind := circuitFailureKind(group.RetryEnabled, result.StatusCode)
 			balancer.RecordFailure(channel.ID, usedKey.ID, internalRequest.Model, failureKind)
 			outlierwindow.Report(channel.ID, false, result.StatusCode, time.Now())
@@ -307,6 +308,7 @@ func Handler(inboundType inbound.InboundType, c *gin.Context) {
 		}
 
 		if result.Success {
+			balancer.RecordOutcome(channel.ID, item.ModelName, dbmodel.AttemptSuccess, result.StatusCode)
 			outlierwindow.Report(channel.ID, true, result.StatusCode, time.Now())
 
 			// === HTTP Replay 状态保存 ===

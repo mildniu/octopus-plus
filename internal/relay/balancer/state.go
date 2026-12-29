@@ -7,6 +7,7 @@ func init() {
 }
 
 func ResetStateByChannel(channelID int) {
+	forgetOutcomes(channelID)
 	resetCircuitBreakerByChannel(channelID)
 	resetStickyByChannel(channelID)
 }

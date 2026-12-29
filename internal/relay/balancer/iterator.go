@@ -88,6 +88,10 @@ func NewIteratorWithPreference(group model.Group, apiKeyID int, requestModel str
 		}
 	}
 
+	// Explicit and sticky sessions must retain their original channel.
+	if stickyIdx < 0 {
+		deprioritizeUnhealthy(candidates, time.Now())
+	}
 	return &Iterator{
 		candidates:  candidates,
 		index:       -1,
