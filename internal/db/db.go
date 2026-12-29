@@ -76,6 +76,7 @@ func InitDB(dbType, dsn string, debug bool) error {
 		&model.SiteToken{},
 		&model.SiteUserGroup{},
 		&model.SiteModel{},
+		&model.SiteModelPause{},
 		&model.SiteChannelBinding{},
 		&model.Group{},
 		&model.GroupItem{},

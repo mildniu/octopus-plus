@@ -293,11 +293,20 @@ func updateSiteAccount(c *gin.Context) {
 	}
 	accountID := account.ID
 	autoSync := account.AutoSync
+	changedKey := req.APIKey != nil || req.CredentialType != nil
+	if changedKey {
+		if _, err := sitesvc.ProjectAccount(context.WithoutCancel(c.Request.Context()), accountID); err != nil {
+			resp.Error(c, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
 	safe.Go("site-account-update-project-sync", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
-		if _, err := sitesvc.ProjectAccount(ctx, accountID); err != nil {
-			log.Warnf("background ProjectAccount failed (account=%d): %v", accountID, err)
+		if !changedKey {
+			if _, err := sitesvc.ProjectAccount(ctx, accountID); err != nil {
+				log.Warnf("background ProjectAccount failed (account=%d): %v", accountID, err)
+			}
 		}
 		if autoSync {
 			if _, err := sitesvc.SyncAccount(ctx, accountID); err != nil {

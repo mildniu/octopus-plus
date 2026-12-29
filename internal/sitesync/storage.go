@@ -64,6 +64,18 @@ func persistSyncSnapshot(ctx context.Context, accountID int, snapshot *syncSnaps
 	}
 	now := time.Now()
 	err := db.GetDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		for _, token := range snapshot.tokens {
+			if token.Source != "api_key" {
+				continue
+			}
+			var current model.SiteAccount
+			if err := tx.Select("api_key", "credential_type").First(&current, accountID).Error; err != nil {
+				return err
+			}
+			if current.CredentialType != model.SiteCredentialTypeAPIKey || !sameComparableSiteTokenValue(current.APIKey, token.Token) {
+				return fmt.Errorf("account credential changed during model sync")
+			}
+		}
 		var existingGroups []model.SiteUserGroup
 		if err := tx.Where("site_account_id = ?", accountID).Find(&existingGroups).Error; err != nil {
 			return err
@@ -92,6 +104,16 @@ func persistSyncSnapshot(ctx context.Context, accountID int, snapshot *syncSnaps
 			existingModelMap[key] = item
 		}
 
+		var pauses []model.SiteModelPause
+		if err := tx.Where("site_account_id=?", accountID).Find(&pauses).Error; err != nil {
+			return err
+		}
+		for _, pause := range pauses {
+			k := pause.GroupKey + "\x00" + pause.ModelName
+			if _, ok := existingModelMap[k]; !ok {
+				existingModelMap[k] = model.SiteModel{Disabled: pause.Disabled, ManualOverride: pause.ManualOverride, RouteType: pause.RouteType, RouteSource: model.SiteModelRouteSourceManualOverride}
+			}
+		}
 		updatePayload := map[string]any{
 			"last_sync_at":      &now,
 			"last_sync_status":  snapshot.status,
@@ -129,6 +151,23 @@ func persistSyncSnapshot(ctx context.Context, accountID int, snapshot *syncSnaps
 		mergedTokens := mergePersistedSiteTokens(accountID, existingTokens, snapshot.tokens, now)
 		incomingModels := preparePersistedSyncModels(accountID, snapshot.models, existingModelMap, now)
 		finalModels := mergePersistedSiteModelsByGroup(existingModels, incomingModels, snapshot.groupResults)
+		present := make(map[string]bool, len(finalModels))
+		for _, m := range finalModels {
+			present[m.GroupKey+"\x00"+m.ModelName] = true
+		}
+		var pending []model.SiteModel
+		for _, m := range existingModels {
+			result := groupResultMap[model.NormalizeSiteGroupKey(m.GroupKey)]
+			rejected := result.Status == siteGroupSyncStatusFailed && m.Source == "api_key" && (strings.Contains(result.Message, "http 403") || strings.Contains(result.Message, "http 401"))
+			if rejected || !present[m.GroupKey+"\x00"+m.ModelName] {
+				pending = append(pending, m)
+			}
+		}
+		if len(pending) > 0 {
+			if err := op.PauseSiteModels(tx, accountID, pending); err != nil {
+				return err
+			}
+		}
 
 		if len(snapshot.groups) > 0 {
 			if err := tx.Create(&snapshot.groups).Error; err != nil {
@@ -273,7 +312,7 @@ func mergePersistedSiteModelsByGroup(existing []model.SiteModel, incoming []mode
 	merged := make([]model.SiteModel, 0, len(existing)+len(incoming))
 	for _, item := range existing {
 		groupKey := model.NormalizeSiteGroupKey(item.GroupKey)
-		if _, ok := replaceGroups[groupKey]; ok {
+		if _, ok := replaceGroups[groupKey]; ok && item.Source != "custom" {
 			continue
 		}
 		item.GroupKey = groupKey
@@ -341,6 +380,10 @@ func mergePersistedSiteTokens(accountID int, existingTokens []model.SiteToken, i
 			if _, used := usedExistingIDs[existing.ID]; used {
 				continue
 			}
+		}
+		if existing.IsDefault && existing.GroupKey == model.SiteDefaultGroupKey && existing.Name == "default" &&
+			len(incomingTokens) == 1 && incomingTokens[0].Source == "api_key" {
+			continue
 		}
 		if strings.TrimSpace(existing.Source) != "manual" {
 			continue
@@ -585,7 +628,9 @@ func applyPersistedRouteState(item *model.SiteModel, existing *model.SiteModel, 
 		item.RouteType = model.NormalizeSiteModelRouteType(existing.RouteType)
 		item.RouteSource = model.NormalizeSiteModelRouteSource(existing.RouteSource, existing.ManualOverride)
 		item.ManualOverride = existing.ManualOverride
-		item.RouteRawPayload = existing.RouteRawPayload
+		if _, ok := model.ParseSiteModelRouteMetadata(item.RouteRawPayload); !ok {
+			item.RouteRawPayload = existing.RouteRawPayload
+		}
 		item.RouteUpdatedAt = existing.RouteUpdatedAt
 		return
 	}

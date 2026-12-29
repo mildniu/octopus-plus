@@ -58,6 +58,9 @@ func DBExportAll(ctx context.Context, includeLogs, includeStats bool) (*model.DB
 	if err := conn.Find(&d.SiteUserGroups).Error; err != nil {
 		return nil, fmt.Errorf("export site_user_groups: %w", err)
 	}
+	if err := conn.Find(&d.SiteModelPauses).Error; err != nil {
+		return nil, fmt.Errorf("export site_model_pauses: %w", err)
+	}
 	if err := conn.Find(&d.SiteModels).Error; err != nil {
 		return nil, fmt.Errorf("export site_models: %w", err)
 	}
@@ -420,6 +423,27 @@ func DBImportIncremental(ctx context.Context, dump *model.DBDump) (*model.DBImpo
 			}
 			groupIDMap[oldID] = g.ID
 			res.RowsAffected["groups"]++
+		}
+
+		for _, pause := range dump.SiteModelPauses {
+			id, ok := accountIDMap[pause.SiteAccountID]
+			if !ok {
+				continue
+			}
+			pause.SiteAccountID = id
+			var mapped []model.PausedGroupItem
+			for _, item := range pause.Items {
+				if gid, ok := groupIDMap[item.GroupID]; ok {
+					item.GroupID = gid
+					mapped = append(mapped, item)
+				}
+			}
+			pause.Items = mapped
+			if n, err := createDoNothing(tx, []model.SiteModelPause{pause}); err != nil {
+				return fmt.Errorf("import site_model_pauses: %w", err)
+			} else {
+				res.RowsAffected["site_model_pauses"] += n
+			}
 		}
 
 		// 11. GroupItems (remap group_id+channel_id, dedup by uniqueIndex)
@@ -807,6 +831,9 @@ func DBExportZip(ctx context.Context, w io.Writer, includeLogs, includeStats boo
 		return err
 	}
 	if err := writeZipTable(ctx, zw, conn, "site_user_groups.json", &[]model.SiteUserGroup{}); err != nil {
+		return err
+	}
+	if err := writeZipTable(ctx, zw, conn, "site_model_pauses.json", &[]model.SiteModelPause{}); err != nil {
 		return err
 	}
 	if err := writeZipTable(ctx, zw, conn, "site_models.json", &[]model.SiteModel{}); err != nil {

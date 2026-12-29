@@ -17,6 +17,7 @@ type DBDump struct {
 	SiteAccounts        []SiteAccount        `json:"site_accounts,omitempty"`
 	SiteTokens          []SiteToken          `json:"site_tokens,omitempty"`
 	SiteUserGroups      []SiteUserGroup      `json:"site_user_groups,omitempty"`
+	SiteModelPauses     []SiteModelPause     `json:"site_model_pauses,omitempty"`
 	SiteModels          []SiteModel          `json:"site_models,omitempty"`
 	SiteChannelBindings []SiteChannelBinding `json:"site_channel_bindings,omitempty"`
 	Groups              []Group              `json:"groups,omitempty"`

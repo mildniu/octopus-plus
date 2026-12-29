@@ -17,6 +17,8 @@ import (
 )
 
 func ProjectAccount(ctx context.Context, accountID int) ([]int, error) {
+	unlock := op.LockSiteProjection(accountID)
+	defer unlock()
 	siteRecord, account, err := loadSiteAccount(ctx, accountID)
 	if err != nil {
 		return nil, err
@@ -75,7 +77,7 @@ func ProjectAccount(ctx context.Context, accountID int) ([]int, error) {
 		}
 		item.GroupKey = groupKey
 		item.ModelName = name
-		if !siteModelBelongsToProjectedGroup(item, groupKey) {
+		if !account.AllowsSiteModel(item, siteRecord.Platform) {
 			continue
 		}
 		if strings.TrimSpace(string(item.RouteType)) == "" {
@@ -112,6 +114,7 @@ func ProjectAccount(ctx context.Context, accountID int) ([]int, error) {
 	managedChannelIDs := make([]int, 0, len(desiredKeys))
 	shouldSplit := shouldSplitForAccount(account, siteRecord)
 	bindingChannelByKey := make(map[string]int)
+	targets := map[string]string{}
 
 	for _, groupKey := range desiredKeys {
 		group := groupMap[groupKey]
@@ -128,6 +131,9 @@ func ProjectAccount(ctx context.Context, accountID int) ([]int, error) {
 			baseUrls := []model.BaseUrl{{URL: resolveProjectedChannelBaseURL(siteRecord, routeType), Delay: 0}}
 			modelNames := extractSiteModelNames(bucketModels)
 			bindingKey := compositeBindingKey(groupKey, obType, shouldSplit)
+			for _, name := range modelNames {
+				targets[groupKey+"\x00"+name] = bindingKey
+			}
 			channelPayload := model.Channel{
 				Name:          buildManagedChannelName(siteRecord, account, group, obType),
 				Type:          obType,
@@ -239,6 +245,9 @@ func ProjectAccount(ctx context.Context, accountID int) ([]int, error) {
 		}
 	}
 	if err := rewriteManagedGroupItemsForAccount(ctx, siteRecord, account, shouldSplit, groupMap, tokenGroups, account.Models, bindingChannelByKey); err != nil {
+		return nil, err
+	}
+	if err := restorePausedBindings(ctx, account.ID, targets, bindingChannelByKey); err != nil {
 		return nil, err
 	}
 	for _, binding := range existingBindings {
@@ -625,20 +634,6 @@ func extractSiteModelNames(items []model.SiteModel) []string {
 	return names
 }
 
-func siteModelBelongsToProjectedGroup(item model.SiteModel, groupKey string) bool {
-	metadata, ok := model.ParseSiteModelRouteMetadata(item.RouteRawPayload)
-	if !ok || len(metadata.EnableGroups) == 0 {
-		return true
-	}
-	targetGroupKey := model.NormalizeSiteGroupKey(groupKey)
-	for _, explicitGroupKey := range metadata.EnableGroups {
-		if model.NormalizeSiteGroupKey(explicitGroupKey) == targetGroupKey {
-			return true
-		}
-	}
-	return false
-}
-
 // compositeBindingKey 生成复合绑定 key，用于区分同一 tokenGroup 的不同端点格式 Channel
 func compositeBindingKey(groupKey string, obType outbound.OutboundType, split bool) string {
 	return model.ComposeSiteChannelBindingKey(groupKey, model.SiteModelRouteTypeFromOutboundType(obType), split)
@@ -682,7 +677,7 @@ func rewriteManagedGroupItemsForAccount(ctx context.Context, siteRecord *model.S
 		if !ok || !isSiteGroupProjectionActive(siteRecord, account, group, tokenGroups[baseGroupKey]) {
 			continue
 		}
-		if !siteModelBelongsToProjectedGroup(item, baseGroupKey) {
+		if !account.AllowsSiteModel(item, siteRecord.Platform) {
 			continue
 		}
 		item.GroupKey = baseGroupKey
@@ -805,4 +800,46 @@ func shouldSplitForAccount(account *model.SiteAccount, site *model.Site) bool {
 
 	// 所有手动覆盖都与平台默认相同，不需要拆分
 	return false
+}
+
+func restorePausedBindings(ctx context.Context, accountID int, targets map[string]string, channels map[string]int) error {
+	var pauses []model.SiteModelPause
+	conn := db.GetDB().WithContext(ctx)
+	if err := conn.Where("site_account_id=?", accountID).Find(&pauses).Error; err != nil {
+		return err
+	}
+	if len(pauses) == 0 {
+		return nil
+	}
+	var refresh []int
+	err := conn.Transaction(func(tx *gorm.DB) error {
+		for _, p := range pauses {
+			id := channels[targets[p.GroupKey+"\x00"+p.ModelName]]
+			if id == 0 {
+				continue
+			}
+			for _, saved := range p.Items {
+				var n int64
+				if err := tx.Model(&model.Group{}).Where("id=? AND name=?", saved.GroupID, saved.GroupName).Count(&n).Error; err != nil {
+					return err
+				}
+				if n == 0 {
+					continue
+				}
+				item := model.GroupItem{GroupID: saved.GroupID, ChannelID: id, ModelName: p.ModelName, Priority: saved.Priority, Weight: saved.Weight}
+				if err := tx.Where("group_id=? AND channel_id=? AND model_name=?", saved.GroupID, id, p.ModelName).FirstOrCreate(&item).Error; err != nil {
+					return err
+				}
+				refresh = append(refresh, saved.GroupID)
+			}
+			if err := tx.Delete(&p).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil || len(refresh) == 0 {
+		return err
+	}
+	return op.GroupRefreshCacheByIDs(refresh, ctx)
 }

@@ -261,15 +261,21 @@ func buildSiteChannelGroups(ctx context.Context, site model.Site, account model.
 	}
 	for _, item := range account.Models {
 		key := model.NormalizeSiteGroupKey(item.GroupKey)
-		if !siteModelBelongsToGroup(item, key) {
+		if !account.AllowsSiteModel(item, site.Platform) {
 			continue
 		}
 		group := ensureSiteChannelGroup(groups, key, key)
 		routeMetadata, _ := model.ParseSiteModelRouteMetadata(item.RouteRawPayload)
 		channelID, hasChannel := findProjectedChannelID(account.ChannelBindings, key, item.RouteType, split)
+		source := item.Source
+		if source == "custom" {
+			source = "manual"
+		} else if source == "manual" && account.CredentialType == model.SiteCredentialTypeAPIKey {
+			source = "api_key"
+		}
 		modelView := model.SiteChannelModel{
 			ModelName:      item.ModelName,
-			Source:         item.Source,
+			Source:         source,
 			RouteType:      model.NormalizeSiteModelRouteType(item.RouteType),
 			RouteSource:    model.NormalizeSiteModelRouteSource(item.RouteSource, item.ManualOverride),
 			ManualOverride: item.ManualOverride,
@@ -305,20 +311,6 @@ func buildSiteChannelGroups(ctx context.Context, site model.Site, account model.
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].GroupKey < result[j].GroupKey })
 	return result
-}
-
-func siteModelBelongsToGroup(item model.SiteModel, groupKey string) bool {
-	metadata, ok := model.ParseSiteModelRouteMetadata(item.RouteRawPayload)
-	if !ok || len(metadata.EnableGroups) == 0 {
-		return true
-	}
-	targetGroupKey := model.NormalizeSiteGroupKey(groupKey)
-	for _, explicitGroupKey := range metadata.EnableGroups {
-		if model.NormalizeSiteGroupKey(explicitGroupKey) == targetGroupKey {
-			return true
-		}
-	}
-	return false
 }
 
 func maskProjectedChannelKey(value string) string {
@@ -497,7 +489,7 @@ func SiteManualModelsAdd(siteID int, accountID int, req *model.SiteManualModelAd
 			SiteAccountID:  accountID,
 			GroupKey:       groupKey,
 			ModelName:      modelName,
-			Source:         "manual",
+			Source:         "custom",
 			RouteType:      routeType,
 			RouteSource:    model.SiteModelRouteSourceManualOverride,
 			ManualOverride: true,
@@ -541,16 +533,17 @@ func SiteManualModelDelete(siteID int, accountID int, req *model.SiteManualModel
 	if modelName == "" {
 		return fmt.Errorf("model name is required")
 	}
-	result := db.GetDB().WithContext(ctx).
-		Where("site_account_id = ? AND group_key = ? AND model_name = ? AND source = ?", accountID, groupKey, modelName, "manual").
-		Delete(&model.SiteModel{})
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected == 0 {
-		return fmt.Errorf("manual model not found")
-	}
-	return nil
+	return db.GetDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		where := "site_account_id=? AND group_key=? AND model_name=?"
+		result := tx.Where(where+" AND source=?", accountID, groupKey, modelName, "custom").Delete(&model.SiteModel{})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return fmt.Errorf("manual model not found")
+		}
+		return tx.Where(where, accountID, groupKey, modelName).Delete(&model.SiteModelPause{}).Error
+	})
 }
 
 func siteChannelAccount(siteID int, accountID int, ctx context.Context) (*model.SiteAccount, error) {
@@ -616,7 +609,8 @@ func UpdateSiteSourceKeys(siteID int, accountID int, req *model.SiteSourceKeyUpd
 		return fmt.Errorf("site source key update request is nil")
 	}
 	targetGroupKey := model.NormalizeSiteGroupKey(req.GroupKey)
-
+	unlock := LockSiteProjection(accountID)
+	defer unlock()
 	site, err := SiteGet(siteID, ctx)
 	if err != nil {
 		return err
@@ -676,7 +670,11 @@ func UpdateSiteSourceKeys(siteID int, accountID int, req *model.SiteSourceKeyUpd
 			if item.Name != nil {
 				updates["name"] = strings.TrimSpace(*item.Name)
 			}
-			if existing.Source != "manual" {
+			primary := account.CredentialType == model.SiteCredentialTypeAPIKey && targetGroupKey == model.SiteDefaultGroupKey &&
+				(existing.Source == "api_key" || (existing.IsDefault && model.NormalizeComparableSiteTokenValue(existing.Token) == model.NormalizeComparableSiteTokenValue(account.APIKey)))
+			if primary {
+				updates["source"] = "api_key"
+			} else if existing.Source != "manual" {
 				updates["source"] = "manual"
 			}
 			if item.Token != nil {
@@ -687,6 +685,11 @@ func UpdateSiteSourceKeys(siteID int, accountID int, req *model.SiteSourceKeyUpd
 				if existing.ValueStatus == model.SiteTokenValueStatusMaskedPending && model.IsMaskedSiteTokenValue(existing.Token) {
 					if !model.SiteMaskedTokenMatches(normalizedToken, existing.Token) {
 						return fmt.Errorf("新 Key 与已有脱敏 Key 模式不匹配，请确认输入")
+					}
+				}
+				if primary {
+					if err := tx.Model(&model.SiteAccount{}).Where("id=?", accountID).Update("api_key", normalizedToken).Error; err != nil {
+						return err
 					}
 				}
 				updates["token"] = normalizedToken

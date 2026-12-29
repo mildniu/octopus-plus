@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bestruirui/octopus/internal/db"
@@ -431,6 +432,9 @@ func SiteDel(id int, ctx context.Context) error {
 			if err := tx.Where("site_account_id IN ?", accountIDs).Delete(&model.SiteUserGroup{}).Error; err != nil {
 				return err
 			}
+			if err := tx.Where("site_account_id IN ?", accountIDs).Delete(&model.SiteModelPause{}).Error; err != nil {
+				return err
+			}
 			if err := tx.Where("site_account_id IN ?", accountIDs).Delete(&model.SiteModel{}).Error; err != nil {
 				return err
 			}
@@ -538,11 +542,22 @@ func SiteAccountCreate(account *model.SiteAccount, ctx context.Context) error {
 	return db.GetDB().WithContext(ctx).Create(account).Error
 }
 
+// Serialize credential changes against projections that read and write managed keys.
+var siteProjectionLocks [97]sync.Mutex
+
+func LockSiteProjection(accountID int) func() {
+	lock := &siteProjectionLocks[uint(accountID)%97]
+	lock.Lock()
+	return lock.Unlock
+}
+
 func SiteAccountUpdate(req *model.SiteAccountUpdateRequest, ctx context.Context) (*model.SiteAccount, error) {
 	if req == nil {
 		return nil, fmt.Errorf("site account update request is nil")
 	}
 
+	unlock := LockSiteProjection(req.ID)
+	defer unlock()
 	var account model.SiteAccount
 	if err := db.GetDB().WithContext(ctx).First(&account, req.ID).Error; err != nil {
 		return nil, fmt.Errorf("site account not found")
@@ -688,11 +703,35 @@ func SiteAccountUpdate(req *model.SiteAccountUpdateRequest, ctx context.Context)
 	}
 
 	if len(selectFields) > 0 {
-		if err := db.GetDB().WithContext(ctx).
-			Model(&model.SiteAccount{}).
-			Where("id = ?", req.ID).
-			Select(selectFields).
-			Updates(&updates).Error; err != nil {
+		if err := db.GetDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := tx.Model(&model.SiteAccount{}).Where("id = ?", req.ID).Select(selectFields).Updates(&updates).Error; err != nil {
+				return err
+			}
+			if account.CredentialType != model.SiteCredentialTypeAPIKey || (merged.APIKey == account.APIKey && merged.CredentialType == account.CredentialType) {
+				return nil
+			}
+			var tokens []model.SiteToken
+			if err := tx.Where("site_account_id=? AND group_key=?", account.ID, model.SiteDefaultGroupKey).Find(&tokens).Error; err != nil {
+				return err
+			}
+			replaced := false
+			for _, t := range tokens {
+				if t.Source != "api_key" && !(t.IsDefault && model.NormalizeComparableSiteTokenValue(t.Token) == model.NormalizeComparableSiteTokenValue(account.APIKey)) {
+					continue
+				}
+				if merged.CredentialType != model.SiteCredentialTypeAPIKey || replaced {
+					if err := tx.Delete(&t).Error; err != nil {
+						return err
+					}
+					continue
+				}
+				if err := tx.Model(&t).Updates(map[string]any{"token": strings.TrimSpace(merged.APIKey), "source": "api_key", "value_status": model.SiteTokenValueStatusReady}).Error; err != nil {
+					return err
+				}
+				replaced = true
+			}
+			return nil
+		}); err != nil {
 			return nil, fmt.Errorf("failed to update site account: %w", err)
 		}
 	}
@@ -727,6 +766,9 @@ func SiteAccountDel(id int, ctx context.Context) error {
 			return err
 		}
 		if err := tx.Where("site_account_id = ?", id).Delete(&model.SiteUserGroup{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("site_account_id = ?", id).Delete(&model.SiteModelPause{}).Error; err != nil {
 			return err
 		}
 		if err := tx.Where("site_account_id = ?", id).Delete(&model.SiteModel{}).Error; err != nil {
@@ -775,11 +817,10 @@ func SiteAvailableModels(siteID int, ctx context.Context) ([]string, error) {
 func SiteModelRouteUpdate(accountID int, groupKey string, modelName string, routeType model.SiteModelRouteType, source model.SiteModelRouteSource, manualOverride bool, routeRawPayload string, ctx context.Context) error {
 	now := time.Now()
 	updates := map[string]any{
-		"route_type":        model.NormalizeSiteModelRouteType(routeType),
-		"route_source":      model.NormalizeSiteModelRouteSource(source, manualOverride),
-		"manual_override":   manualOverride,
-		"route_raw_payload": strings.TrimSpace(routeRawPayload),
-		"route_updated_at":  &now,
+		"route_type":       model.NormalizeSiteModelRouteType(routeType),
+		"route_source":     model.NormalizeSiteModelRouteSource(source, manualOverride),
+		"manual_override":  manualOverride,
+		"route_updated_at": &now,
 	}
 	return db.GetDB().WithContext(ctx).
 		Model(&model.SiteModel{}).
@@ -790,11 +831,13 @@ func SiteModelRouteUpdate(accountID int, groupKey string, modelName string, rout
 func SiteModelRouteUpdateIfNotManual(accountID int, groupKey string, modelName string, routeType model.SiteModelRouteType, source model.SiteModelRouteSource, routeRawPayload string, ctx context.Context) (bool, error) {
 	now := time.Now()
 	updates := map[string]any{
-		"route_type":        model.NormalizeSiteModelRouteType(routeType),
-		"route_source":      model.NormalizeSiteModelRouteSource(source, false),
-		"manual_override":   false,
-		"route_raw_payload": strings.TrimSpace(routeRawPayload),
-		"route_updated_at":  &now,
+		"route_type":       model.NormalizeSiteModelRouteType(routeType),
+		"route_source":     model.NormalizeSiteModelRouteSource(source, false),
+		"manual_override":  false,
+		"route_updated_at": &now,
+	}
+	if payload := strings.TrimSpace(routeRawPayload); payload != "" {
+		updates["route_raw_payload"] = gorm.Expr("CASE WHEN route_raw_payload IS NULL OR route_raw_payload = '' THEN ? ELSE route_raw_payload END", payload)
 	}
 	result := db.GetDB().WithContext(ctx).
 		Model(&model.SiteModel{}).
@@ -807,8 +850,22 @@ func SiteModelRouteUpdateIfNotManual(accountID int, groupKey string, modelName s
 }
 
 func SiteModelDisabledUpdate(accountID int, groupKey string, modelName string, disabled bool, ctx context.Context) error {
-	return db.GetDB().WithContext(ctx).
-		Model(&model.SiteModel{}).
-		Where("site_account_id = ? AND group_key = ? AND model_name = ?", accountID, model.NormalizeSiteGroupKey(groupKey), strings.TrimSpace(modelName)).
-		Update("disabled", disabled).Error
+	unlock := LockSiteProjection(accountID)
+	defer unlock()
+	return db.GetDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var row model.SiteModel
+		if err := tx.Where("site_account_id=? AND group_key=? AND model_name=?", accountID, model.NormalizeSiteGroupKey(groupKey), strings.TrimSpace(modelName)).First(&row).Error; err != nil {
+			return err
+		}
+		if row.Disabled == disabled {
+			return nil
+		}
+		row.Disabled = disabled
+		if disabled {
+			if err := PauseSiteModels(tx, accountID, []model.SiteModel{row}); err != nil {
+				return err
+			}
+		}
+		return tx.Model(&row).Update("disabled", disabled).Error
+	})
 }

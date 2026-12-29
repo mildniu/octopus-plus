@@ -1049,3 +1049,53 @@ func (a *SiteAccount) Validate() error {
 	}
 	return nil
 }
+
+// Only a key-specific discovery may override public pricing metadata for the
+// placeholder group. Managed accounts always use their actual group.
+func (a *SiteAccount) AllowsSiteModel(item SiteModel, platform SitePlatform) bool {
+	key := NormalizeSiteGroupKey(item.GroupKey)
+	metadata, ok := ParseSiteModelRouteMetadata(item.RouteRawPayload)
+	if !ok || len(metadata.EnableGroups) == 0 {
+		return true
+	}
+	for _, allowed := range metadata.EnableGroups {
+		if NormalizeSiteGroupKey(allowed) == key {
+			return true
+		}
+	}
+	if (platform != SitePlatformNewAPI && platform != SitePlatformOneAPI && platform != SitePlatformAgentRouter) ||
+		a.CredentialType != SiteCredentialTypeAPIKey || key != SiteDefaultGroupKey ||
+		(item.Source != "api_key" && item.Source != "manual") {
+		return false
+	}
+	for _, group := range a.UserGroups {
+		if NormalizeSiteGroupKey(group.GroupKey) != key {
+			continue
+		}
+		if group.ModelSyncStatus == SiteGroupModelSyncStatusSynced && group.ModelSyncAuthoritative {
+			return true
+		}
+		// A network outage should not withdraw a previously discovered route.
+		return item.Source == "api_key" && group.LastModelSyncSuccessAt != nil &&
+			group.ModelSyncStatus == SiteGroupModelSyncStatusFailed &&
+			!strings.Contains(group.ModelSyncMessage, "http 403") && !strings.Contains(group.ModelSyncMessage, "http 401")
+	}
+	return false
+}
+
+// SiteModelPause retains user choices outside the replaceable discovery snapshot.
+type SiteModelPause struct {
+	SiteAccountID  int    `gorm:"primaryKey;autoIncrement:false"`
+	GroupKey       string `gorm:"primaryKey;size:128"`
+	ModelName      string `gorm:"primaryKey;size:191"`
+	Disabled       bool
+	ManualOverride bool
+	RouteType      SiteModelRouteType
+	Items          []PausedGroupItem `gorm:"serializer:json;type:text"`
+}
+type PausedGroupItem struct {
+	GroupID   int
+	GroupName string
+	Priority  int
+	Weight    int
+}

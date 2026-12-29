@@ -1125,6 +1125,7 @@ const SiteChannelTableView = forwardRef<
                                             {!compactMode ? (
                                                 <div className="text-[11px] text-muted-foreground">
                                                     {model.manual_override ? '手动覆盖' : '自动映射'}
+                                                    {model.source === 'api_key' && ((model.history?.success_count ?? 0) > 0 ? ' · 有成功记录' : ' · 清单发现，未见成功记录')}
                                                 </div>
                                             ) : null}
                                         </div>

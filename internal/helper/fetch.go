@@ -70,26 +70,51 @@ func probeModelEndpoints(client *http.Client, ctx context.Context, request model
 	if !apiVersionSegment.MatchString(baseURL) {
 		endpoints = append(endpoints, baseURL+"/v1/models", baseURL+"/api/v1/models", baseURL+"/v1beta/models")
 	}
-	var firstErr error
+	var firstErr, rejection error
+	var probes []string
 	for _, fetch := range fetchers {
 		for i, endpoint := range endpoints {
 			models, err := fetch(client, ctx, request, endpoint)
 			if len(models) > 0 {
+				if rejection != nil && i > 1 {
+					continue
+				}
 				return models, nil
 			}
-			if errors.As(err, new(*url.Error)) {
-				// No HTTP response at all: other paths on the same host will not fare better.
-				return nil, cmp.Or(firstErr, err)
+			if err != nil {
+				if errors.As(err, new(*url.Error)) {
+					return nil, cmp.Or(rejection, firstErr, fmt.Errorf("model endpoint unreachable: %w", errors.Unwrap(err)))
+				}
+				message := err.Error()
+				if key := strings.TrimSpace(request.GetChannelKey().ChannelKey); key != "" {
+					message = strings.ReplaceAll(message, key, "[redacted]")
+				}
+				if len(message) > 240 && len([]rune(message)) > 240 {
+					message = string([]rune(message)[:240]) + "…"
+				}
+				path := strings.TrimPrefix(endpoint, baseURL)
+				err = fmt.Errorf("%s: %s", path, message)
+				tag := "invalid"
+				if strings.HasPrefix(message, "http ") && len(message) >= 8 {
+					tag = message[5:8]
+				}
+				probes = append(probes, path+"="+tag)
+				if (tag == "401" || tag == "403") && (rejection == nil || path == "/v1/models") {
+					rejection = err
+				}
 			}
 			if i == 0 && firstErr == nil {
-				// Only the configured endpoint reports errors: a guessed path failing says nothing about the channel.
+				// Prefer the configured path unless an API endpoint reported a credential rejection.
 				firstErr = err
 			}
 		}
 	}
 	// A guess or fallback counts only when it returns models. Turning the configured endpoint's
 	// error into an empty success would make auto-sync delete every model of the channel.
-	return []string{}, firstErr
+	if failure := cmp.Or(rejection, firstErr); failure != nil {
+		return nil, fmt.Errorf("%w [%s]", failure, strings.Join(probes, ", "))
+	}
+	return []string{}, nil
 }
 
 // refer: https://platform.openai.com/docs/api-reference/models/list
@@ -161,6 +186,9 @@ func fetchGeminiModels(client *http.Client, ctx context.Context, request model.C
 		if result.NextPageToken == "" {
 			break
 		}
+		if pageToken == result.NextPageToken {
+			return nil, errors.New("repeated model list page")
+		}
 		pageToken = result.NextPageToken
 	}
 	return allModels, nil
@@ -206,6 +234,9 @@ func fetchAnthropicModels(client *http.Client, ctx context.Context, request mode
 			break
 		}
 
+		if afterID == result.LastID {
+			return nil, errors.New("repeated model list page")
+		}
 		afterID = result.LastID
 	}
 	return allModels, nil
@@ -241,13 +272,50 @@ func decodeModelJSONResponse(resp *http.Response, result any) error {
 		return formatModelHTTPError(resp.StatusCode, resp.Header.Get("Content-Type"), bodyBytes)
 	}
 	if len(bodyBytes) == 0 {
-		return nil
+		return fmt.Errorf("http %d: empty model response", resp.StatusCode)
+	}
+	var envelope struct {
+		Success *bool
+		Error   json.RawMessage
+	}
+	if json.Unmarshal(bodyBytes, &envelope) == nil && ((envelope.Success != nil && !*envelope.Success) || (len(envelope.Error) > 0 && string(envelope.Error) != "null" && string(envelope.Error) != "false" && string(envelope.Error) != "\"\"")) {
+		return fmt.Errorf("http %d: upstream rejected model list", resp.StatusCode)
 	}
 	if err := json.Unmarshal(bodyBytes, result); err != nil {
 		if summary := extractModelHTMLResponseSummary(resp.Header.Get("Content-Type"), bodyBytes); summary != "" {
 			return fmt.Errorf("decode response failed: %s", summary)
 		}
 		return fmt.Errorf("decode response failed: %w", err)
+	}
+	invalid := errors.New("invalid model list: expected an array of named models")
+	switch list := result.(type) {
+	case *model.OpenAIModelList:
+		if list.Data == nil {
+			return invalid
+		}
+		for _, m := range list.Data {
+			if strings.TrimSpace(m.ID) == "" {
+				return invalid
+			}
+		}
+	case *model.AnthropicModelList:
+		if list.Data == nil || (list.HasMore && list.LastID == "") {
+			return invalid
+		}
+		for _, m := range list.Data {
+			if strings.TrimSpace(m.ID) == "" {
+				return invalid
+			}
+		}
+	case *model.GeminiModelList:
+		if list.Models == nil {
+			return invalid
+		}
+		for _, m := range list.Models {
+			if strings.TrimSpace(strings.TrimPrefix(m.Name, "models/")) == "" {
+				return invalid
+			}
+		}
 	}
 	return nil
 }

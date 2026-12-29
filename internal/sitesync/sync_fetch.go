@@ -266,7 +266,8 @@ func fetchModelsForSiteToken(ctx context.Context, siteRecord *model.Site, accoun
 			models = fetched
 		}
 	}
-	if siteRecord.Platform != model.SitePlatformOneHub && siteRecord.Platform != model.SitePlatformDoneHub {
+	if (siteRecord.Platform != model.SitePlatformOneHub && siteRecord.Platform != model.SitePlatformDoneHub) ||
+		(firstErr != nil && (strings.Contains(firstErr.Error(), "http 403") || strings.Contains(firstErr.Error(), "http 401"))) {
 		if firstErr != nil {
 			return nil, firstErr
 		}

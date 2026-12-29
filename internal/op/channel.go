@@ -14,9 +14,9 @@ import (
 	"github.com/bestruirui/octopus/internal/utils/log"
 	"github.com/bestruirui/octopus/internal/utils/xstrings"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
+var keyRefreshMu sync.Mutex
 var channelCache = cache.New[int, model.Channel](16)
 var channelKeyCache = cache.New[int, model.ChannelKey](16)
 var channelKeyCacheNeedUpdate = make(map[int]struct{})
@@ -84,6 +84,12 @@ func ChannelKeyUpdate(key model.ChannelKey) error {
 	if key.ID == 0 || key.ChannelID == 0 {
 		return fmt.Errorf("invalid channel key")
 	}
+	keyRefreshMu.Lock()
+	defer keyRefreshMu.Unlock()
+	current, valid := channelKeyCache.Get(key.ID)
+	if !valid || current.ChannelID != key.ChannelID || current.ChannelKey != key.ChannelKey {
+		return nil
+	}
 	ch, ok := channelCache.Get(key.ChannelID)
 	if !ok {
 		return fmt.Errorf("channel not found")
@@ -147,10 +153,16 @@ func ChannelKeySaveDB(ctx context.Context) error {
 	if len(rows) == 0 {
 		return nil
 	}
-	if err := db.GetDB().WithContext(ctx).Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "id"}},
-		UpdateAll: true,
-	}).CreateInBatches(&rows, 100).Error; err != nil {
+	if err := db.GetDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		for _, row := range rows {
+			// Late completions must never resurrect deleted keys or overwrite configuration.
+			if err := tx.Model(&model.ChannelKey{}).Where("id=? AND channel_id=? AND channel_key=?", row.ID, row.ChannelID, row.ChannelKey).
+				Select("status_code", "last_use_time_stamp", "total_cost").Updates(&row).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
 		channelKeyCacheNeedUpdateLock.Lock()
 		for _, id := range keyIDs {
 			channelKeyCacheNeedUpdate[id] = struct{}{}
@@ -639,6 +651,8 @@ func channelRefreshCache(ctx context.Context) error {
 }
 
 func channelRefreshCacheByID(id int, ctx context.Context) error {
+	keyRefreshMu.Lock()
+	defer keyRefreshMu.Unlock()
 	if old, ok := channelCache.Get(id); ok {
 		for _, k := range old.Keys {
 			if k.ID != 0 {

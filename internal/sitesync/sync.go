@@ -254,6 +254,9 @@ func syncWithDirectToken(ctx context.Context, siteRecord *model.Site, account *m
 		return nil, newDirectTokenRequiredError()
 	}
 	models, err := fetchModelsForSiteToken(ctx, siteRecord, account, model.SiteToken{Token: token, GroupKey: model.SiteDefaultGroupKey, GroupName: model.SiteDefaultGroupName, Enabled: true})
+	if account.CredentialType == model.SiteCredentialTypeAPIKey {
+		source = "api_key"
+	}
 	groupToken := model.SiteToken{Name: "default", Token: token, GroupKey: model.SiteDefaultGroupKey, GroupName: model.SiteDefaultGroupName, Enabled: true, Source: source, IsDefault: true}
 	siteModels := buildSiteModels(models, model.SiteDefaultGroupKey, source)
 	siteModels = applyDetectedRoutesToSiteModels(
