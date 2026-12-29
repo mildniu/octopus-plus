@@ -1,3 +1,5 @@
+> **Octopus Plus** · 本分支基于 [Hureru/octopus](https://github.com/Hureru/octopus) 持续维护。升级前请阅读[上游同步与回归测试指南](MAINTENANCE.md)。
+
 <div align="center">
 
 <img src="web/public/logo.svg" alt="Octopus Logo" width="120" height="120">

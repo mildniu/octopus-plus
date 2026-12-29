@@ -1,3 +1,5 @@
+> **Octopus Plus** · This branch maintains local fixes on top of [Hureru/octopus](https://github.com/Hureru/octopus). See the [maintenance guide](MAINTENANCE.md) before upgrading.
+
 <div align="center">
 
 <img src="web/public/logo.svg" alt="Octopus Logo" width="120" height="120">

@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# Temporary Octopus reproduction, with loopback as the only network interface.
+# Run with bash on Linux. The production database is never opened.
+# No real API keys are used. A temporary SQLite file is removed on exit.
+set -eu
+umask 077
+binary="${1:?pass the path to an Octopus test binary}"
+test -x "$binary"
+binary="$(realpath "$binary")"
+unshare -Urn bash -eu -c 'ip link set lo up; exec python3 -I - "$1"' _ "$binary" <<'PY'
+import http.client, http.server, json, sqlite3, subprocess, sys, tempfile, threading, time
+from pathlib import Path
+import socket
+if [name for _,name in socket.if_nameindex()] != ['lo']:
+    raise RuntimeError("Expected loopback-only network namespace")
+model='grok-4.7'
+state={'allowed':['grok'],'calls':0,'auth':True}
+class Mock(http.server.BaseHTTPRequestHandler):
+    def log_message(self,*args): pass
+    def reply(self,code,obj):
+        data=json.dumps(obj).encode() if isinstance(obj,dict) else obj
+        self.send_response(code)
+        self.send_header('Content-Type','application/json' if isinstance(obj,dict) else 'text/html')
+        self.send_header('Content-Length',str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+    def do_GET(self):
+        if self.path=='/api/pricing':
+            return self.reply(200,dict(success=True,data=[dict(model_name=model,enable_groups=state['allowed'],supported_endpoint_types=['openai'])]))
+        if self.path=='/v1/models':
+            if not state['auth']:
+                return self.reply(403,dict(error=dict(message='No permission to access group grok')))
+            return self.reply(200,dict(object='list',data=[dict(id=model,object='model',created=0,owned_by='mock',supported_endpoint_types=['openai'])]))
+        self.reply(200,b'<!doctype html><title>New API</title>')
+    def do_POST(self):
+        body=json.loads(self.rfile.read(int(self.headers.get('Content-Length',0))) or b'{}')
+        if self.path not in ['/v1/chat/completions','/chat/completions'] or body.get('model')!=model:
+            return self.reply(404,dict(error=dict(message='unexpected endpoint or model')))
+        state['calls']+=1
+        self.reply(200,dict(id='chatcmpl-test',model=model,created=int(time.time()),object='chat.completion',choices=[dict(index=0,finish_reason='stop',message=dict(role='assistant',content='OK'))],usage=dict(prompt_tokens=1,completion_tokens=1,total_tokens=2)))
+def req(path,body=None,auth=None):
+    attrs={'Content-Type':'application/json'}
+    if auth: attrs['Authorization']='Bearer '+auth
+    c=http.client.HTTPConnection('127.0.0.1',18080,timeout=12)
+    try:
+        c.request('GET' if body is None else 'POST',path,None if body is None else json.dumps(body),attrs)
+        r=c.getresponse()
+        data=r.read()
+        return r.status,json.loads(data)
+    finally: c.close()
+jwt=''
+def api(path,body=None):
+    code,j=req('/api/v1/'+path,body,jwt)
+    if code!=200 or 'data' not in j: raise RuntimeError((path,code,j.get('message'),j.get('code')))
+    return j['data']
+def test(phase):
+    result=api('site/account/sync/802',{})
+    info=api('site-channel/701/account/802')
+    rows=db.execute("select m.model_name,m.group_key,json_extract(m.route_raw_payload,'$.enable_groups'),g.model_sync_status from site_models m join site_user_groups g on m.site_account_id=g.site_account_id and m.group_key=g.group_key where m.site_account_id=802").fetchall()
+    n=info['model_count']
+    ch=[r[0] for r in db.execute('select channel_id from site_channel_bindings where site_account_id=802')]
+    print(phase,'saved=',rows,'listed=',n,'channel_ids=',ch,'group_items=',db.execute('select count(*) from group_items').fetchone()[0],flush=True)
+    return rows,n,ch
+def relay(phase):
+    before=state['calls']
+    status,j=req('/v1/chat/completions',dict(model=model,messages=[dict(role='user',content='Reply only OK')],max_tokens=16,stream=False),key)
+    print(phase,'relay=',status,'reply=',j.get('choices',[{'message':{}}])[0]['message'].get('content'),'mock_calls=',state['calls']-before, 'error=',j.get('message') or j.get('error'),flush=True)
+    return status,state['calls']-before
+with tempfile.TemporaryDirectory(prefix='oct-isolated-') as wd, http.server.ThreadingHTTPServer(('127.0.0.1',18181),Mock) as serv:
+    threading.Thread(target=serv.serve_forever,daemon=True).start()
+    wd=Path(wd)
+    (wd/'data').mkdir()
+    config={'server':{'port':18080,'host':'127.0.0.1'},'database':{'type':'sqlite','path':str(wd/'data'/'sandbox.db')}}
+    (wd/'data'/'config.json').write_text(json.dumps(config))
+    with open(wd/'sandbox.log','w') as log:
+        proc=subprocess.Popen([sys.argv[1],'start','--config',str(wd/'data'/'config.json')],cwd=wd,env={'HOME':str(wd),'PATH':'/usr/bin:/bin'},stdout=log,stderr=log)
+        try:
+            for _ in range(150):
+                if proc.poll()!=None: raise RuntimeError('startup failed')
+                try:
+                    jwt=api('user/login',{'username':'admin','password':'admin','expire':60})['token']
+                    break
+                except ConnectionRefusedError: time.sleep(.08)
+            assert jwt
+            db=sqlite3.connect('file:'+str(wd/'data'/'sandbox.db')+'?mode=ro',uri=True)
+            site=api('site/create',dict(id=701,name='sandbox',platform='new-api',base_url='http://127.0.0.1:18181',enabled=True))
+            account=api('site/account/create',dict(id=802,site_id=701,name='grok',credential_type='api_key',api_key='sk-synthetictokenforisolatedtest',enabled=True,auto_sync=False,auto_checkin=False))
+            assert (site['id'],account['id'])==(701,802)
+            key=api('apikey/create',dict(name='sandbox',enabled=True))['api_key']
+            original=test('original')
+            assert original[0] == [(model,'default','["grok"]','synced')]
+            assert original[1]==1 and len(original[2])==1
+            assert relay('original')==(404,0)
+            state['allowed']=['default']
+            control=test('control')
+            assert control[1]==1 and len(control[2])==1
+            assert relay('without downstream group')==(404,0)
+            api('group/create',dict(name=model,mode=1,items=[dict(channel_id=control[2][0],model_name=model,priority=1,weight=1)]))
+            print('Added sandbox downstream group for relay control')
+            assert relay('control')==(200,1)
+            assert test('control repeat')==control
+            assert relay('control repeat')==(200,1)
+            state['allowed']=['grok']
+            assert test('restore original')==original
+            assert relay('restore original')==(200,1)
+            state['auth']=False
+            denied=test('denied')
+            assert denied[0]==[(model,'default','["grok"]','failed')] and denied[1:]==(0,[])
+            state['auth']=True
+            recovered=test('recovered')
+            assert recovered[1]==1 and len(recovered[2])==1
+            assert relay('after permission recovery')==(200,1)
+            print('Direct-key routing and denied historical model checks passed.')
+            db.close()
+        finally:
+            if proc.poll()==None:
+                proc.terminate()
+                try: proc.wait(timeout=6)
+                except subprocess.TimeoutExpired: proc.kill(); proc.wait()
+            serv.shutdown()
+PY
