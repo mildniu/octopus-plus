@@ -126,12 +126,33 @@ func StatsSiteModelHourlySaveDB(ctx context.Context) error {
 	siteModelHourlyCacheLock.Unlock()
 
 	dbConn := db.GetDB().WithContext(ctx)
-	return dbConn.Clauses(clause.OnConflict{
-		Columns: []clause.Column{
-			{Name: "hour"}, {Name: "site_account_id"}, {Name: "group_key"}, {Name: "model_name"},
-		},
-		DoUpdates: clause.Assignments(siteModelHourlyUpsertAssignments(dbConn.Dialector.Name())),
-	}).Create(&rows).Error
+	err := dbConn.Transaction(func(tx *gorm.DB) error {
+		return tx.Clauses(clause.OnConflict{
+			Columns: []clause.Column{
+				{Name: "hour"}, {Name: "site_account_id"}, {Name: "group_key"}, {Name: "model_name"},
+			},
+			DoUpdates: clause.Assignments(siteModelHourlyUpsertAssignments(dbConn.Dialector.Name())),
+		}).CreateInBatches(&rows, 50).Error
+	})
+	if err != nil {
+		restoreHourlyRows(rows)
+	}
+	return err
+}
+
+func restoreHourlyRows(rows []model.StatsSiteModelHourly) {
+	siteModelHourlyCacheLock.Lock()
+	defer siteModelHourlyCacheLock.Unlock()
+	for i := range rows {
+		row := &rows[i]
+		key := siteModelHourlyKey{row.Hour, row.SiteAccountID, row.GroupKey, row.ModelName}
+		if newer := siteModelHourlyCache[key]; newer != nil {
+			newer.StatsMetrics.Add(row.StatsMetrics)
+			newer.LastRequestAt = max(newer.LastRequestAt, row.LastRequestAt)
+		} else {
+			siteModelHourlyCache[key] = row
+		}
+	}
 }
 
 // siteModelHourlyUpsertAssignments 生成累加式 upsert 的 SET 子句。

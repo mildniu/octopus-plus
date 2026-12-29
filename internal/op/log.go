@@ -266,7 +266,14 @@ func relayLogFlushPendingBatch(ctx context.Context, batchSize int) error {
 	relayLogPendingLock.Unlock()
 
 	start := time.Now()
-	result := db.GetDB().WithContext(ctx).CreateInBatches(&batch, relayLogBatchSize)
+	conn := db.GetDB().WithContext(ctx)
+	if conn.Dialector.Name() == "sqlite" {
+		for i := range batch {
+			batch[i].RequestContent = model.PackLogText(batch[i].RequestContent)
+			batch[i].ResponseContent = model.PackLogText(batch[i].ResponseContent)
+		}
+	}
+	result := conn.CreateInBatches(&batch, relayLogBatchSize)
 	if result.Error != nil {
 		return result.Error
 	}
@@ -910,8 +917,12 @@ func applyRelayLogDBFilters(query *gorm.DB, filter RelayLogListFilter) *gorm.DB 
 		escaped := escapeLikeKeyword(keyword)
 		like := "%" + escaped + "%"
 		if filter.KeywordScope == RelayLogKeywordScopeContent {
+			requestField, responseField := "request_content", "response_content"
+			if query.Dialector.Name() == "sqlite" {
+				requestField, responseField = "oct_log_text(request_content)", "oct_log_text(response_content)"
+			}
 			query = query.Where(
-				"LOWER(request_model_name) LIKE ? ESCAPE '#' OR LOWER(actual_model_name) LIKE ? ESCAPE '#' OR LOWER(request_api_key_name) LIKE ? ESCAPE '#' OR LOWER(channel_name) LIKE ? ESCAPE '#' OR LOWER(request_content) LIKE ? ESCAPE '#' OR LOWER(response_content) LIKE ? ESCAPE '#' OR LOWER(error) LIKE ? ESCAPE '#'",
+				"LOWER(request_model_name) LIKE ? ESCAPE '#' OR LOWER(actual_model_name) LIKE ? ESCAPE '#' OR LOWER(request_api_key_name) LIKE ? ESCAPE '#' OR LOWER(channel_name) LIKE ? ESCAPE '#' OR LOWER("+requestField+") LIKE ? ESCAPE '#' OR LOWER("+responseField+") LIKE ? ESCAPE '#' OR LOWER(error) LIKE ? ESCAPE '#'",
 				like, like, like, like, like, like, like,
 			)
 		} else {
