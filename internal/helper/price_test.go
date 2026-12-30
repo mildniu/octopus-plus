@@ -21,7 +21,7 @@ func TestLLMPriceRebuild(t *testing.T) {
 	ctx := context.Background()
 	// 价格缓存是进程级的，不清掉的话 -count=2 第二轮建行会撞上"已存在"
 	t.Cleanup(func() {
-		_ = op.LLMBatchDelete([]string{"gpt-4o", "gpt-4o-mini", "my-private-model"}, ctx)
+		_ = op.LLMBatchDelete([]string{"gpt-4o", "gpt-4o-mini", "my-private-model", "gpt-4", "gpt-4-turbo", "gpt-4.1-mini", "gpt-4.1-nano"}, ctx)
 		_ = dbpkg.Close()
 	})
 
@@ -35,7 +35,13 @@ func TestLLMPriceRebuild(t *testing.T) {
 		{Name: "gpt-4o-mini", LLMPrice: manual},      // 预设表里有，但被手动改过
 		{Name: "my-private-model", LLMPrice: manual}, // 预设表里没有，不属于任何渠道
 	}
-	for _, row := range rows {
+	protected := []model.LLMInfo{
+		{Name: "gpt-4", PriceMode: model.PriceFree},
+		{Name: "gpt-4-turbo", PriceMode: model.PriceAlias, PriceSource: "gpt-4o"},
+		{Name: "gpt-4.1-mini", PriceMode: model.PriceManual, LLMPrice: manual},
+		{Name: "gpt-4.1-nano", PriceMode: model.PriceProvider, PriceSource: "example", LLMPrice: manual},
+	}
+	for _, row := range append(rows, protected...) {
 		if err := op.LLMCreate(row, ctx); err != nil {
 			t.Fatalf("LLMCreate(%s): %v", row.Name, err)
 		}
@@ -44,6 +50,11 @@ func TestLLMPriceRebuild(t *testing.T) {
 	count, err := LLMPriceRebuild(ctx)
 	if err != nil {
 		t.Fatalf("LLMPriceRebuild: %v", err)
+	}
+	for _, row := range protected {
+		if got, ok := op.LLMInfoGet(row.Name); !ok || got != row {
+			t.Errorf("protected price changed: %+v", got)
+		}
 	}
 	if count != 2 {
 		t.Fatalf("updated rows = %d, want 2", count)

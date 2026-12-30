@@ -3,6 +3,7 @@ package handlers
 import (
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/bestruirui/octopus/internal/helper"
 	"github.com/bestruirui/octopus/internal/model"
@@ -22,6 +23,9 @@ func init() {
 		AddRoute(
 			router.NewRoute("/list", http.MethodGet).
 				Handle(listLLM),
+		).
+		AddRoute(
+			router.NewRoute("/price-options", http.MethodGet).Handle(priceOptions),
 		).
 		AddRoute(
 			router.NewRoute("/create", http.MethodPost).
@@ -117,13 +121,66 @@ func getModelList(c *gin.Context) {
 	}
 }
 
+type priceRow struct {
+	model.LLMInfo
+	Success    int64  `json:"success_count"`
+	Historical bool   `json:"historical,omitempty"`
+	Suggestion string `json:"alias_suggestion,omitempty"`
+	Candidates int    `json:"candidate_count,omitempty"`
+}
+
 func listLLM(c *gin.Context) {
-	models, err := op.LLMList(c.Request.Context())
+	ctx := c.Request.Context()
+	models, err := op.LLMList(ctx)
 	if err != nil {
-		resp.Error(c, http.StatusInternalServerError, err.Error())
+		resp.DatabaseError(c)
 		return
 	}
-	resp.Success(c, models)
+	withUsage := c.Query("usage") == "true"
+	counts := map[string]int64{}
+	if withUsage {
+		report, err := op.ModelUsage(ctx, 0, "", time.Now())
+		if err != nil {
+			resp.DatabaseError(c)
+			return
+		}
+		for _, r := range report.Models {
+			counts[strings.ToLower(strings.TrimSpace(r.ModelName))] += r.RequestsSuccess
+		}
+	}
+	result := make([]priceRow, 0, len(models))
+	appendRow := func(name string, historical bool) {
+		row := priceRow{LLMInfo: price.Resolve(name), Success: counts[name], Historical: historical}
+		if withUsage && row.PriceMode == model.PriceMissing {
+			row.Candidates = price.CandidateCount(name)
+			row.Suggestion = price.SuggestAlias(name)
+		}
+		result = append(result, row)
+	}
+	for _, row := range models {
+		appendRow(row.Name, false)
+		delete(counts, row.Name)
+	}
+	for name, n := range counts {
+		if n > 0 && name != "" && name != "(unknown)" {
+			appendRow(name, true)
+		}
+	}
+	resp.Success(c, result)
+}
+
+func priceOptions(c *gin.Context) {
+	name := strings.TrimSpace(c.Query("name"))
+	if name == "" {
+		resp.InvalidParam(c)
+		return
+	}
+	opts, err := price.Choices(c.Request.Context(), name)
+	if err != nil {
+		resp.DatabaseError(c)
+		return
+	}
+	resp.Success(c, opts)
 }
 
 func listLLMByChannel(c *gin.Context) {
@@ -141,11 +198,16 @@ func createLLM(c *gin.Context) {
 		resp.InvalidJSON(c)
 		return
 	}
-	if err := op.LLMCreate(model, c.Request.Context()); err != nil {
+	prepared, err := price.Prepare(model)
+	if err != nil {
+		resp.InvalidParam(c)
+		return
+	}
+	if err := op.LLMCreate(prepared, c.Request.Context()); err != nil {
 		resp.ErrorWithAppError(c, http.StatusInternalServerError, modelError(codeModelCreateFailed, "model create failed", err))
 		return
 	}
-	resp.Success(c, model)
+	resp.Success(c, price.Resolve(prepared.Name))
 }
 
 func updateLLM(c *gin.Context) {
@@ -154,11 +216,16 @@ func updateLLM(c *gin.Context) {
 		resp.InvalidJSON(c)
 		return
 	}
-	if err := op.LLMUpdate(model, c.Request.Context()); err != nil {
+	prepared, err := price.Prepare(model)
+	if err != nil {
+		resp.InvalidParam(c)
+		return
+	}
+	if err := op.LLMUpdate(prepared, c.Request.Context()); err != nil {
 		resp.ErrorWithAppError(c, http.StatusInternalServerError, modelError(codeModelUpdateFailed, "model update failed", err))
 		return
 	}
-	resp.Success(c, model)
+	resp.Success(c, price.Resolve(prepared.Name))
 }
 
 func deleteLLM(c *gin.Context) {

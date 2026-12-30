@@ -29,8 +29,8 @@ func SyncModelsTask() {
 		log.Errorf("failed to list channels: %v", err)
 		return
 	}
-	totalNewModels := make([]string, 0, 128)
-	seenTotalNewModels := make(map[string]struct{}, 128)
+	// A failed fetch or a non-auto channel must not erase its price placeholders.
+	removed := make(map[string]bool)
 	for _, channel := range channels {
 		if !channel.AutoSync {
 			continue
@@ -42,18 +42,6 @@ func SyncModelsTask() {
 		}
 		oldModels := xstrings.SplitTrimCompact(",", channel.Model)
 		newModels := xstrings.TrimCompact(fetchModels)
-		for _, m := range newModels {
-			m = strings.TrimSpace(m)
-			if m == "" {
-				continue
-			}
-			m = strings.ToLower(m)
-			if _, ok := seenTotalNewModels[m]; ok {
-				continue
-			}
-			seenTotalNewModels[m] = struct{}{}
-			totalNewModels = append(totalNewModels, m)
-		}
 		deletedModels, addedModels := diff.Diff(oldModels, newModels)
 		if len(deletedModels) > 0 || len(addedModels) > 0 {
 			fetchModelStr := strings.Join(newModels, ",")
@@ -70,6 +58,7 @@ func SyncModelsTask() {
 			log.Infof("deleted channel %s models: %v", channel.Name, deletedModels)
 			keys := make([]model.GroupIDAndLLMName, len(deletedModels))
 			for i, m := range deletedModels {
+				removed[strings.ToLower(m)] = true
 				keys[i] = model.GroupIDAndLLMName{ChannelID: channel.ID, ModelName: m}
 			}
 			if err := op.GroupItemBatchDelByChannelAndModels(keys, ctx); err != nil {
@@ -81,26 +70,27 @@ func SyncModelsTask() {
 		if len(newModels) > 0 {
 			helper.ChannelAutoGroup(&channel, ctx)
 		}
-	}
-	llmPrice, err := op.LLMList(ctx)
-	if err != nil {
-		log.Errorf("failed to list models price: %v", err)
-		return
-	}
-	llmPriceNames := make([]string, 0, len(llmPrice))
-	for _, price := range llmPrice {
-		llmPriceNames = append(llmPriceNames, price.Name)
-	}
-
-	deletedNorm, addedNorm := diff.Diff(llmPriceNames, totalNewModels)
-	if len(deletedNorm) > 0 {
-		if err := helper.LLMPriceDeleteFromDBWithNoPrice(deletedNorm, ctx); err != nil {
-			log.Errorf("failed to batch delete models price: %v", err)
+		if err := helper.LLMPriceAddToDB(newModels, ctx); err != nil {
+			log.Errorf("failed to add models price: %v", err)
 		}
 	}
-	if len(addedNorm) > 0 {
-		if err := helper.LLMPriceAddToDB(addedNorm, ctx); err != nil {
-			log.Errorf("failed to add models price: %v", err)
+	if len(removed) > 0 {
+		current, err := op.ChannelList(ctx)
+		if err != nil {
+			log.Errorf("failed to check remaining channel models: %v", err)
+			return
+		}
+		for _, channel := range current {
+			for _, name := range xstrings.SplitTrimCompact(",", channel.Model+","+channel.CustomModel) {
+				delete(removed, strings.ToLower(name))
+			}
+		}
+		names := make([]string, 0, len(removed))
+		for name := range removed {
+			names = append(names, name)
+		}
+		if err := helper.LLMPriceDeleteFromDBWithNoPrice(names, ctx); err != nil {
+			log.Errorf("failed to clean model prices: %v", err)
 		}
 	}
 	lastSyncModelsTime = time.Now()

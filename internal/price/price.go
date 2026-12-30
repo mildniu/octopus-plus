@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -17,17 +19,19 @@ import (
 
 const llmPriceUrl = "https://models.dev/api.json"
 
-var Provider = []string{
-	"openai",     // GPT 系列
-	"anthropic",  // Claude 系列
-	"google",     // Gemini 系列
-	"deepseek",   // DeepSeek 系列
-	"xai",        // Grok 系列
-	"alibaba",    // Qwen 系列
-	"zhipuai",    // GLM 系列
-	"minimax",    // MiniMax 系列
-	"moonshotai", // Kimi/Moonshot
-	"v0",         // v0 系列
+// Some curated vendors also resell other model families.
+var providerFamilies = map[string][]string{
+	"openai":     {"gpt-", "o1", "o3", "o4-", "text-embedding-", "codex-"},
+	"anthropic":  {"claude-"},
+	"google":     {"gemini-", "gemma-", "lyria-", "deep-research-"},
+	"deepseek":   {"deepseek-"},
+	"xai":        {"grok-"},
+	"alibaba":    {"qwen"},
+	"zhipuai":    {"glm-"},
+	"minimax":    {"minimax-"},
+	"moonshotai": {"kimi-", "moonshot-"},
+	"v0":         {"v0-"},
+	"xiaomi":     {"mimo-"},
 }
 
 var lastUpdateTime time.Time
@@ -38,6 +42,8 @@ func UpdateLLMPrice(ctx context.Context) error {
 	defer func() {
 		log.Debugf("update LLM price task finished, update time: %s", time.Since(startTime))
 	}()
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
 	client, err := client.GetHTTPClientSystemProxy(false)
 	if err != nil {
 		return err
@@ -55,52 +61,107 @@ func UpdateLLMPrice(ctx context.Context) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("failed to fetch LLM info: %s", resp.Status)
 	}
-	var rawPrice map[string]struct {
-		Models map[string]struct {
-			ID   string         `json:"id"`
-			Cost model.LLMPrice `json:"cost"`
-		} `json:"models"`
-	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return fmt.Errorf("failed to read response body: %w", err)
-	}
-	if err := json.Unmarshal(body, &rawPrice); err != nil {
+	var raw map[string]catalogProvider
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<20)).Decode(&raw); err != nil {
 		return fmt.Errorf("failed to parse LLM info: %w", err)
 	}
+	if len(raw) == 0 {
+		return fmt.Errorf("empty model catalog")
+	}
+	next := buildCatalog(raw)
+	if len(next.quotes) == 0 {
+		return fmt.Errorf("catalog has no token prices")
+	}
 	llmPriceLock.Lock()
-	for _, provider := range Provider {
-		for _, model := range rawPrice[provider].Models {
-			model.ID = strings.ToLower(model.ID)
-			llmPrice[model.ID] = model.Cost
+	active = next
+	lastUpdateTime = time.Now()
+	llmPriceLock.Unlock()
+	return op.FillMissingPrices(ctx, next.presets)
+}
+
+type catalogProvider struct {
+	Models map[string]struct {
+		ID   string         `json:"id"`
+		Cost model.LLMPrice `json:"cost"`
+	} `json:"models"`
+}
+
+type catalog struct {
+	presets map[string]model.LLMInfo
+	quotes  map[string][]model.LLMInfo
+}
+
+var active = buildCatalog(nil)
+
+func key(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
+
+func valid(p model.LLMPrice) bool {
+	for _, v := range []float64{p.Input, p.Output, p.CacheRead, p.CacheWrite} {
+		if v < 0 || math.IsNaN(v) || math.IsInf(v, 0) {
+			return false
 		}
 	}
-	llmPriceLock.Unlock()
-	lastUpdateTime = time.Now()
-	return nil
+	return p != (model.LLMPrice{})
+}
+
+// Rebuild the snapshot off-lock. Only the curated provider list may price a
+// request automatically. All other offers require a deliberate selection.
+func buildCatalog(raw map[string]catalogProvider) catalog {
+	c := catalog{presets: map[string]model.LLMInfo{}, quotes: map[string][]model.LLMInfo{}}
+	for name, p := range llmPrice {
+		if valid(p) {
+			c.presets[name] = model.LLMInfo{Name: name, LLMPrice: p, PriceMode: model.PriceAuto, PriceSource: "builtin"}
+		}
+	}
+	for provider, group := range raw {
+		for _, item := range group.Models {
+			id := key(item.ID)
+			if id == "" || !valid(item.Cost) || (item.Cost.Input == 0 && item.Cost.Output == 0) {
+				continue
+			}
+			c.quotes[id] = append(c.quotes[id], model.LLMInfo{Name: id, LLMPrice: item.Cost, PriceMode: model.PriceProvider, PriceSource: provider})
+		}
+	}
+	for id, offers := range c.quotes {
+		sort.Slice(offers, func(i, j int) bool { return offers[i].PriceSource < offers[j].PriceSource })
+		var match model.LLMInfo
+		ambiguous := false
+		for _, q := range offers {
+			for _, prefix := range providerFamilies[q.PriceSource] {
+				if strings.HasPrefix(id, prefix) {
+					if match.Name != "" && match.LLMPrice != q.LLMPrice {
+						ambiguous = true
+					}
+					match = q
+					break
+				}
+			}
+		}
+		if !ambiguous && match.Name != "" {
+			match.PriceMode = model.PriceAuto
+			c.presets[id] = match
+		}
+	}
+	return c
 }
 
 func GetLastUpdateTime() time.Time {
+	llmPriceLock.RLock()
+	defer llmPriceLock.RUnlock()
 	return lastUpdateTime
 }
 
-// GetLLMPrice 返回模型的生效价格：数据库里有这一行就用它（可能是手动改过的），否则用预设表。
-func GetLLMPrice(modelName string) *model.LLMPrice {
-	modelName = strings.ToLower(modelName)
-	price, err := op.LLMGet(modelName)
-	if err == nil {
-		return &price
-	}
-	return GetPresetPrice(modelName)
-}
-
-// GetPresetPrice 只查预设表（内置 + models.dev 同步来的），不看数据库；预设表里没有时返回 nil。
-func GetPresetPrice(modelName string) *model.LLMPrice {
+func Preset(name string) (model.LLMInfo, bool) {
 	llmPriceLock.RLock()
 	defer llmPriceLock.RUnlock()
-	price, ok := llmPrice[strings.ToLower(modelName)]
+	entry, ok := active.presets[key(name)]
+	return entry, ok
+}
+
+func GetPresetPrice(name string) *model.LLMPrice {
+	row, ok := Preset(name)
 	if !ok {
 		return nil
 	}
-	return &price
+	return &row.LLMPrice
 }

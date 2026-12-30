@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/bestruirui/octopus/internal/op"
+	"github.com/bestruirui/octopus/internal/price"
 	"github.com/bestruirui/octopus/internal/server/middleware"
 	"github.com/bestruirui/octopus/internal/server/resp"
 	"github.com/bestruirui/octopus/internal/server/router"
@@ -75,6 +76,9 @@ func getModelUsage(c *gin.Context) {
 	if err != nil {
 		resp.Error(c, http.StatusInternalServerError, err.Error())
 		return
+	}
+	for i := range report.Models {
+		report.Models[i].CurrentPriceMode = price.Resolve(report.Models[i].ModelName).PriceMode
 	}
 	resp.Success(c, report)
 }

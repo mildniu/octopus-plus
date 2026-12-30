@@ -7,9 +7,22 @@ type LLMPrice struct {
 	CacheWrite float64 `json:"cache_write"`
 }
 
+const (
+	PriceAuto     = "auto"
+	PriceManual   = "manual"
+	PriceFree     = "free"
+	PriceAlias    = "alias"
+	PriceProvider = "provider"
+	PriceExisting = "existing"
+	PriceMissing  = "unpriced"
+)
+
 type LLMInfo struct {
 	Name string `json:"name" gorm:"primaryKey;not null"`
 	LLMPrice
+	// An empty mode is a pre-upgrade price. Preserve non-zero values verbatim.
+	PriceMode   string `json:"price_mode,omitempty" gorm:"size:16;not null;default:''"`
+	PriceSource string `json:"price_source,omitempty" gorm:"size:512;not null;default:''"`
 }
 
 type LLMChannel struct {
