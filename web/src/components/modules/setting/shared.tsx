@@ -110,19 +110,23 @@ export function SettingHelpTip({ children }: { children: React.ReactNode }) {
     );
 }
 
-export function SettingCard({ icon: Icon, title, tooltip, children }: {
+export function SettingCard({ icon: Icon, title, tooltip, action, children }: {
     icon: LucideIcon;
     title: string;
+    action?: React.ReactNode;
     tooltip?: React.ReactNode;
     children: React.ReactNode;
 }) {
     return (
         <div className="rounded-3xl border border-border bg-card p-6 space-y-5">
-            <h2 className="text-lg font-bold text-card-foreground flex items-center gap-2">
-                <Icon className="h-5 w-5" />
-                {title}
-                {tooltip && <SettingHelpTip>{tooltip}</SettingHelpTip>}
-            </h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-lg font-bold text-card-foreground flex items-center gap-2">
+                    <Icon className="h-5 w-5" />
+                    {title}
+                    {tooltip && <SettingHelpTip>{tooltip}</SettingHelpTip>}
+                </h2>
+                {action}
+            </div>
             {children}
         </div>
     );

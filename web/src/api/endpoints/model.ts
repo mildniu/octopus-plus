@@ -15,8 +15,32 @@ export interface LLMPrice {
 /**
  * LLM 模型信息
  */
+export type PriceMode = 'unpriced' | 'existing' | 'auto' | 'manual' | 'alias' | 'provider' | 'free';
+
 export interface LLMInfo extends LLMPrice {
     name: string;
+    price_mode: PriceMode;
+    price_source?: string;
+    success_count?: number;
+    candidate_count?: number;
+    alias_suggestion?: string;
+    historical?: boolean;
+}
+
+interface PriceOptions {
+    aliases: LLMInfo[];
+    providers: LLMInfo[];
+    preset?: LLMInfo;
+}
+
+export function usePriceOptions(name?: string) {
+    return useQuery({
+        queryKey: ['models', 'price-options', name],
+        queryFn: () => apiClient.get<PriceOptions>('/api/v1/model/price-options', { name: name ?? '' }),
+        enabled: !!name,
+        gcTime: 0,
+        refetchOnWindowFocus: false,
+    });
 }
 
 /**
@@ -51,7 +75,7 @@ export function useModelList() {
     return useQuery({
         queryKey: ['models', 'list'],
         queryFn: async () => {
-            return apiClient.get<LLMInfo[]>('/api/v1/model/list');
+            return apiClient.get<LLMInfo[]>('/api/v1/model/list', { usage: true });
         },
         refetchInterval: 30000,
     });
@@ -101,7 +125,8 @@ export function useUpdateModel() {
         },
         onSuccess: (data) => {
             logger.log('模型更新成功:', data);
-            queryClient.invalidateQueries({ queryKey: ['models', 'list'] });
+            queryClient.invalidateQueries({ queryKey: ['models'] });
+            queryClient.invalidateQueries({ queryKey: ['stats', 'models'] });
         },
         onError: (error) => {
             logger.error('模型更新失败:', error);
@@ -132,7 +157,8 @@ export function useCreateModel() {
         },
         onSuccess: (data) => {
             logger.log('模型创建成功:', data);
-            queryClient.invalidateQueries({ queryKey: ['models', 'list'] });
+            queryClient.invalidateQueries({ queryKey: ['models'] });
+            queryClient.invalidateQueries({ queryKey: ['stats', 'models'] });
         },
         onError: (error) => {
             logger.error('模型创建失败:', error);
@@ -157,7 +183,8 @@ export function useDeleteModel() {
         },
         onSuccess: () => {
             logger.log('模型删除成功');
-            queryClient.invalidateQueries({ queryKey: ['models', 'list'] });
+            queryClient.invalidateQueries({ queryKey: ['models'] });
+            queryClient.invalidateQueries({ queryKey: ['stats', 'models'] });
         },
         onError: (error) => {
             logger.error('模型删除失败:', error);
@@ -182,7 +209,8 @@ export function useUpdateModelPrice() {
         },
         onSuccess: () => {
             logger.log('模型价格更新成功');
-            queryClient.invalidateQueries({ queryKey: ['models', 'last-update-time'] });
+            queryClient.invalidateQueries({ queryKey: ['models'] });
+            queryClient.invalidateQueries({ queryKey: ['stats', 'models'] });
         },
         onError: (error) => {
             logger.error('模型价格更新失败:', error);
@@ -201,7 +229,8 @@ export function useRebuildModelPrice() {
             return apiClient.post<{ count: number }>('/api/v1/model/rebuild-price', {});
         },
         onSuccess: () => {
-            queryClient.invalidateQueries({ queryKey: ['models', 'list'] });
+            queryClient.invalidateQueries({ queryKey: ['models'] });
+            queryClient.invalidateQueries({ queryKey: ['stats', 'models'] });
         },
         onError: (error) => {
             logger.error('模型价格重建失败:', error);

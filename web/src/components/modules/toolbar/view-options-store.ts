@@ -5,23 +5,24 @@ export type ToolbarLayout = 'grid' | 'list';
 export type ToolbarSortOrder = 'asc' | 'desc';
 export type ToolbarSortField = 'default' | 'name' | 'created' | 'balance';
 export type ToolbarSortablePage = 'site' | 'channel' | 'group';
-export const TOOLBAR_PAGES = ['site', 'channel', 'group', 'model', 'log'] as const;
+export const TOOLBAR_PAGES = ['site', 'channel', 'group', 'log'] as const;
 export type ToolbarPage = (typeof TOOLBAR_PAGES)[number];
+type ViewKey = ToolbarPage | 'model';
 export type LogDateRange = { start?: number; end?: number };
 export type LogKeywordMode = 'default' | 'prefix' | 'exact' | 'contains';
 export type LogKeywordScope = 'default' | 'content';
 
 interface ToolbarViewOptionsState {
-    layouts: Partial<Record<ToolbarPage, ToolbarLayout>>;
+    layouts: Partial<Record<ViewKey, ToolbarLayout>>;
     sortFields: Partial<Record<ToolbarSortablePage, ToolbarSortField>>;
-    sortOrders: Partial<Record<ToolbarPage, ToolbarSortOrder>>;
+    sortOrders: Partial<Record<ViewKey, ToolbarSortOrder>>;
     logDateRange: LogDateRange;
     logChannelIds: number[];
     logKeywordMode: LogKeywordMode;
     logKeywordScope: LogKeywordScope;
 
-    getLayout: (item: ToolbarPage) => ToolbarLayout;
-    setLayout: (item: ToolbarPage, value: ToolbarLayout) => void;
+    getLayout: (item: ViewKey) => ToolbarLayout;
+    setLayout: (item: ViewKey, value: ToolbarLayout) => void;
 
     getSortField: (item: ToolbarSortablePage) => ToolbarSortField;
     setSortConfig: (
@@ -30,8 +31,8 @@ interface ToolbarViewOptionsState {
         order: ToolbarSortOrder
     ) => void;
 
-    getSortOrder: (item: ToolbarPage) => ToolbarSortOrder;
-    setSortOrder: (item: ToolbarPage, value: ToolbarSortOrder) => void;
+    getSortOrder: (item: ViewKey) => ToolbarSortOrder;
+    setSortOrder: (item: ViewKey, value: ToolbarSortOrder) => void;
 
     setLogDateRange: (value: LogDateRange) => void;
     setLogChannelIds: (value: number[]) => void;

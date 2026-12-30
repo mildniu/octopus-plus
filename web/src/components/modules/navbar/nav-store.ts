@@ -1,9 +1,8 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 
-export type NavItem = 'home' | 'site' | 'channel' | 'group' | 'model' | 'log' | 'setting'
-
-const NAV_ORDER: NavItem[] = ['home', 'site', 'channel', 'group', 'model', 'log', 'setting']
+const NAV_ORDER = ['home', 'usage', 'site', 'channel', 'group', 'log', 'setting'] as const
+export type NavItem = (typeof NAV_ORDER)[number]
 
 interface NavState {
     activeItem: NavItem
@@ -33,6 +32,16 @@ export const useNavStore = create<NavState>()(
         }),
         {
             name: 'nav-storage',
+            // Older tabs can reopen on the former pricing page.
+            merge: (saved, current) => {
+                const state = saved as { activeItem?: string; prevItem?: string } | undefined;
+                const item = state?.activeItem === 'model' ? 'setting' : state?.activeItem;
+                return {
+                    ...current,
+                    activeItem: NAV_ORDER.find(key => key === item) ?? current.activeItem,
+                    prevItem: NAV_ORDER.find(key => key === state?.prevItem) ?? null,
+                };
+            },
         }
     )
 )

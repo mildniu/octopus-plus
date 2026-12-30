@@ -1,8 +1,9 @@
 'use client';
 
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { useTranslations } from 'next-intl';
-import { CalendarCheck2, CalendarSync, DollarSign, Globe2, RefreshCw, RotateCcw, type LucideIcon } from 'lucide-react';
+import { CalendarCheck2, CalendarSync, DollarSign, Tags, LoaderCircle, Globe2, RefreshCw, RotateCcw, type LucideIcon } from 'lucide-react';
+import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { SettingKey } from '@/api/endpoints/setting';
@@ -13,6 +14,37 @@ import { toast } from '@/components/common/Toast';
 import { useSettingStore } from '@/stores/setting';
 import { translateSiteMessage } from '@/components/modules/site/site-message';
 import { SettingCard, useSettingField } from './shared';
+
+const PriceList = lazy(() => import('@/components/modules/model'));
+
+function PriceDialog() {
+    const t = useTranslations('model.pricing');
+    return (
+        <Dialog>
+            <DialogTrigger asChild>
+                <Button variant="outline" size="sm" className="rounded-xl">
+                    <Tags />{t('manage')}
+                </Button>
+            </DialogTrigger>
+            <DialogContent
+                className="flex h-[min(86dvh,52rem)] max-h-[calc(100dvh-1rem)] max-w-[calc(100%-1rem)] flex-col overflow-hidden rounded-3xl p-4 sm:max-w-[min(70rem,94vw)] sm:p-6"
+                onOpenAutoFocus={event => {
+                    // Avoid opening the mobile keyboard before a search is requested.
+                    event.preventDefault();
+                    (event.currentTarget as HTMLElement).focus();
+                }}
+            >
+                <div className="space-y-1 pr-7">
+                    <DialogTitle className="text-xl font-bold">{t('title')}</DialogTitle>
+                    <DialogDescription>{t('unit')}</DialogDescription>
+                </div>
+                <Suspense fallback={<LoaderCircle className="m-auto size-6 animate-spin text-muted-foreground" />}>
+                    <PriceList />
+                </Suspense>
+            </DialogContent>
+        </Dialog>
+    );
+}
 
 function getErrorMessage(error: unknown, fallback: string) {
     if (error instanceof Error && error.message.trim()) {
@@ -42,7 +74,7 @@ function TaskRow({ icon: Icon, label, settingKey, last, running, runLabel, pendi
     const field = useSettingField(settingKey);
 
     return (
-        <div className="flex items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
             <div className="flex min-w-0 flex-col gap-1">
                 <div className="flex items-center gap-3">
                     <Icon className="h-5 w-5 shrink-0 text-muted-foreground" />
@@ -54,10 +86,11 @@ function TaskRow({ icon: Icon, label, settingKey, last, running, runLabel, pendi
                     </span>
                 )}
             </div>
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="ml-auto flex shrink-0 items-center gap-2">
                 <Input
                     type="number"
                     min="0"
+                    aria-label={label + ' · ' + t('syncTasks.intervalPlaceholder')}
                     value={field.value}
                     onChange={(e) => field.setValue(e.target.value)}
                     onBlur={field.save}
@@ -85,7 +118,7 @@ function RebuildPriceRow() {
     });
 
     return (
-        <div className="flex items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
             <div className="flex min-w-0 flex-col gap-1">
                 <div className="flex items-center gap-3">
                     <RotateCcw className="h-5 w-5 shrink-0 text-muted-foreground" />
@@ -93,7 +126,7 @@ function RebuildPriceRow() {
                 </div>
                 <span className="ml-8 text-xs text-muted-foreground">{t('syncTasks.llmPrice.rebuild.description')}</span>
             </div>
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="ml-auto flex shrink-0 items-center gap-2">
                 {confirming ? (
                     <>
                         <Button variant="outline" size="sm" onClick={() => setConfirming(false)} disabled={rebuildPrice.isPending} className="rounded-xl">
@@ -136,7 +169,7 @@ export function SettingSyncTasks() {
     };
 
     return (
-        <SettingCard icon={CalendarSync} title={t('syncTasks.title')}>
+        <SettingCard icon={CalendarSync} title={t('syncTasks.title')} action={<PriceDialog />}>
             {/* 渠道同步 */}
             <TaskRow
                 icon={RefreshCw}

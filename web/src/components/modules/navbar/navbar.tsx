@@ -1,5 +1,6 @@
 "use client"
 
+import { useTranslations } from "next-intl"
 import { motion } from "motion/react"
 import { cn } from "@/lib/utils"
 import { useNavStore, type NavItem } from "@/components/modules/navbar"
@@ -8,6 +9,7 @@ import { usePreload } from "@/route/use-preload"
 import { ENTRANCE_VARIANTS } from "@/lib/animations/fluid-transitions"
 
 export function NavBar() {
+    const t = useTranslations("navbar")
     const { activeItem, setActiveItem } = useNavStore()
     const { preload } = usePreload()
 
@@ -16,8 +18,8 @@ export function NavBar() {
             <motion.nav
                 aria-label="Main Navigation"
                 className={cn(
-                    "fixed bottom-6 left-1/2 -translate-x-1/2 flex items-center gap-1 p-3",
-                    "md:sticky md:top-30 md:left-auto md:bottom-auto md:translate-x-0 md:flex-col md:gap-3",
+                    "fixed bottom-6 left-1/2 -translate-x-1/2 flex items-center gap-0 p-2 min-[400px]:gap-1 min-[400px]:p-3",
+                    "md:sticky md:top-30 md:left-auto md:bottom-auto md:translate-x-0 md:flex-col md:gap-3 md:max-h-[calc(100dvh-8rem)] md:overflow-y-auto",
                     "bg-sidebar text-sidebar-foreground border border-sidebar-border rounded-3xl",
                     "custom-shadow"
                 )}
@@ -31,10 +33,13 @@ export function NavBar() {
                         <motion.button
                             key={route.id}
                             type="button"
+                            title={t(route.id)}
+                            aria-label={t(route.id)}
+                            aria-current={isActive ? "page" : undefined}
                             onClick={() => setActiveItem(route.id as NavItem)}
                             onMouseEnter={() => preload(route.id)}
                             className={cn(
-                                "relative p-2 md:p-3 rounded-2xl z-20",
+                                "relative max-[360px]:p-1.5 p-2 md:p-3 rounded-2xl z-20",
                                 isActive ? "text-sidebar-primary-foreground" : "text-sidebar-foreground/60 hover:bg-sidebar-accent"
                             )}
                             initial={{ opacity: 0, scale: 0.8 }}
@@ -57,7 +62,7 @@ export function NavBar() {
                                 />
                             )}
                             <span className="relative z-10">
-                                <route.icon strokeWidth={2} />
+                                <route.icon className="max-[360px]:size-5" strokeWidth={2} />
                             </span>
                         </motion.button>
                     )

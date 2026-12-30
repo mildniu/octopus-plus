@@ -49,10 +49,10 @@ The UI has 7 pages, listed in order of use:
 | Page | Purpose |
 |------|---------|
 | **Home** | Cost/request statistics, leaderboard, group health overview |
+| **Model usage** | Model rankings, request counts and cost trends |
 | **Sites** | Manage relay site accounts, auto-sync + check-in (the main battlefield for aggregation users) |
 | **Channels** | Site channels (auto-projected) + Manual channels (manually added), complete Keys here |
 | **Groups** | **Define external model names**, aggregate channels into one model |
-| **Pricing** | Model pricing management |
 | **Logs** | Request details, retries, circuit breaker records |
 | **Settings** | Global config, API keys, account credentials, backup, etc. |
 
@@ -460,6 +460,12 @@ Settings → Passive Outlier Retirement: Based on real request success/failure s
 
 Each log entry can be expanded to see: error message, **time to first token**, total duration, input/output tokens, cost, **retry details** (each attempt's success/failure/skip/circuit-break), and WS-related markers (passthrough/conversion/continuation/replay/fallback, etc.). Log cards also display **cache tokens** inline (e.g., `R 148K`), making it easy to see how much prompt cache was hit.
 
+### 11.5 Model usage
+
+Open **Model usage** next to Home. Choose today, 7 days, 30 days or all time. Sort by total tokens, cost, requests or success rate. Search filters the ranking only. Select a model to see daily and hourly request counts and costs in the server's time zone.
+
+Each saved request counts once, under the actual model or the requested model if unavailable. Total tokens are input plus output. Input includes cache reads and writes. Average time includes failed requests. First-token averages use positive timings only. The first upgrade summarizes remaining logs. Disabling log storage stops new model usage counts. Clearing logs preserves hourly totals. Include statistics when backing up and restoring usage.
+
 ---
 
 ## XII. Settings Page Overview
@@ -470,9 +476,9 @@ Each log entry can be expanded to see: error message, **time to first token**, t
 | **Circuit Breaker** | Trigger threshold, base cooldown, max cooldown (exponential backoff) |
 | **Passive Outlier Retirement** | Site projected channels only, disabled by default. Includes failure rate / min samples / consecutive failures / window parameters |
 | **Channel Sync** | Auto-sync interval (hours), manual sync |
-| **Model Pricing** | Auto-update interval (hours), manual update (data from models.dev) |
+| **Model Pricing** | Open **Manage prices** under **Sync & Scheduled Tasks** to search, add, edit or delete model prices. Update controls are on the same card. |
 | **Site Automation** | Site auto-sync interval (hours), auto check-in interval (hours), manual full sync / full check-in |
-| **Log Settings** | Enable history logs, log retention days, clear history logs |
+| **Log Settings** | Enable history logs, retention in days (0 keeps logs indefinitely), clear history logs |
 | **Backup / Restore** | Export (optionally include logs/statistics; logs force ZIP), Import (incremental) |
 | **API Keys** | Create/manage `sk-octopus-*`, supports **per-Key RPM rate limiting** (see [Chapter VIII](#viii-step-4-create-an-api-key-and-connect-clients)) |
 | **Account Settings** | Change username / password |
@@ -523,7 +529,7 @@ Use a **Manual Channel** and add multiple Keys inside it; then set the channel's
 Manual channel with a Key returning **401 will not** retry other Keys — it switches directly to the next channel. **429** depends on whether the group has "Same Channel Retry" enabled — if so, it retries with the same channel and Key.
 
 ### Q8. Log shows a different model name than configured, and billing is 0?
-Not a bug. The log shows the model name from the **upstream response's `model` field**. If upstream returns a date-suffixed variant (like `gpt-5.4-mini-2026-03-17`) and you haven't priced it, billing will be 0. Go to the **Pricing** page and **set a custom price** for that name. This is uncommon and acceptable.
+Billing uses the actual model name returned by the upstream. A date or channel suffix may prevent an exact match. In **Settings → Sync & Scheduled Tasks → Manage prices**, enable **Unpriced only** and **Used only**. Choose **Link to model** if the variant shares a base model’s rates, select a provider quote or enter rates manually. Choose **Free** only when confirmed. Historical costs stay unchanged.
 
 ### Q9. Sync error `decode response failed` / HTTP 401 / Cloudflare?
 - **401**: Token/cookie expired — get a new one.

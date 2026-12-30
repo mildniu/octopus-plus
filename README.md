@@ -284,23 +284,17 @@ Groups aggregate multiple channels into a unified external model name.
 
 ### 💰 Price Management
 
-Manage model pricing information in the system.
+In **Settings → Sync & Scheduled Tasks**, select **Manage prices** to search, add, edit or delete model prices.
 
-**Data Sources:**
+Turn on **Unpriced only** and **Used only** together to find missing prices for models with successful calls, including historical models no longer in a channel. Rates are in USD per million tokens.
 
-- The system periodically syncs model pricing data from [models.dev](https://github.com/sst/models.dev)
-- When creating a channel, if the channel contains models not in models.dev, the system automatically creates pricing information for those models on this page, so this page displays models that haven't had their prices fetched from upstream, allowing users to set prices manually
-- Manual creation of models that exist in models.dev is also supported for custom pricing
-- **Rebuild price data** (Settings → scheduled tasks) resets every model that has a preset price back to that price, including ones edited by hand; models without a preset keep their price and no rows are deleted
+- **Automatic** uses a built-in preset or an exact quote from the model family’s vendor in [models.dev](https://github.com/sst/models.dev). Matching ignores case and surrounding whitespace. Regular sync fills gaps and preserves saved prices.
+- **Select provider** lets you compare input, output, cache read and cache write rates. Saving locks in the selected quote.
+- **Link to model** follows the target’s effective rates. Similar names require confirmation. A link with no valid target price appears as unpriced.
+- **Manual** requires at least one positive rate. Choose **Free** for confirmed free models. Legacy rows with four zero rates and no exact preset appear as **Unpriced**.
+- **Rebuild price data** resets legacy prices (including old manual edits) and automatic prices wherever a preset exists. It preserves new manual prices, links, free settings and provider selections.
 
-**Price Priority:**
-
-| Priority | Source | Description |
-|:--------:|--------|-------------|
-| 🥇 High | This Page | Prices set by user in price management page |
-| 🥈 Low | models.dev | Auto-synced default prices |
-
-> 💡 **Tip**: To override a model's default price, simply set a custom price for it in the price management page.
+Price changes only apply to future requests. Model statistics show the current pricing status and retain historical costs.
 
 ---
 

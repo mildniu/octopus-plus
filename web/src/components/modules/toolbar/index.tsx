@@ -32,7 +32,6 @@ import { useNavStore, type NavItem } from '@/components/modules/navbar';
 import { CreateDialogContent as ChannelCreateContent } from '@/components/modules/channel/Create';
 import { CreateDialogContent as GroupCreateContent } from '@/components/modules/group/Create';
 import { GroupAutoGroupDialogContent } from '@/components/modules/group/AutoGroupDialog';
-import { CreateDialogContent as ModelCreateContent } from '@/components/modules/model/Create';
 import { useSiteUIStore } from '@/components/modules/site/ui-store';
 import { useLogUIStore } from '@/components/modules/log/ui-store';
 import { LogFilterPopover } from '@/components/modules/log/FilterPopover';
@@ -83,8 +82,6 @@ function CreateDialogContent({ activeItem }: { activeItem: ToolbarPage }) {
             return <ChannelCreateContent />;
         case 'group':
             return <GroupCreateContent />;
-        case 'model':
-            return <ModelCreateContent />;
         case 'log':
             return null;
     }
@@ -104,7 +101,6 @@ export function Toolbar() {
     const sortOrder = useToolbarViewOptionsStore((s) => (toolbarItem ? s.getSortOrder(toolbarItem) : 'asc'));
     const setLayout = useToolbarViewOptionsStore((s) => s.setLayout);
     const setSortConfig = useToolbarViewOptionsStore((s) => s.setSortConfig);
-    const setSortOrder = useToolbarViewOptionsStore((s) => s.setSortOrder);
 
     // Site actions
     const requestOpenCreateSite = useSiteUIStore((s) => s.requestOpenCreateDialog);
@@ -133,7 +129,7 @@ export function Toolbar() {
     const searchExpanded = expandedSearchItem === toolbarItem;
 
     const isLogToolbar = toolbarItem === 'log';
-    const showLayoutOptions = toolbarItem === 'channel' || toolbarItem === 'model';
+    const showLayoutOptions = toolbarItem === 'channel';
     const showSiteSortOptions = toolbarItem === 'site';
     const showCombinedSortOptions = toolbarItem === 'channel' || toolbarItem === 'group';
     const showSortOptions = !isLogToolbar;
@@ -203,17 +199,6 @@ export function Toolbar() {
                     priority: 'desktop',
                 }
             );
-        }
-
-        // 模型页面按钮
-        if (toolbarItem === 'model') {
-            result.push({
-                id: 'create-model',
-                icon: <Plus className="size-4" />,
-                label: '新增模型',
-                onClick: () => setCreateDialogOpen(true),
-                priority: 'desktop',
-            });
         }
 
         // 日志页面按钮
@@ -446,36 +431,7 @@ export function Toolbar() {
                                                     </button>
                                                 ))}
                                             </div>
-                                        ) : (
-                                            <div className="grid grid-cols-2 gap-2">
-                                                <button
-                                                    type="button"
-                                                    onClick={() => setSortOrder(toolbarItem, 'asc')}
-                                                    className={cn(
-                                                        'h-8 rounded-lg border text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors',
-                                                        sortOrder === 'asc'
-                                                            ? 'border-primary/30 bg-primary text-primary-foreground'
-                                                            : 'border-border bg-muted/20 text-foreground hover:bg-muted/30'
-                                                    )}
-                                                >
-                                                    <ArrowUpAZ className="size-3.5" />
-                                                    {t('popover.nameAsc')}
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => setSortOrder(toolbarItem, 'desc')}
-                                                    className={cn(
-                                                        'h-8 rounded-lg border text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors',
-                                                        sortOrder === 'desc'
-                                                            ? 'border-primary/30 bg-primary text-primary-foreground'
-                                                            : 'border-border bg-muted/20 text-foreground hover:bg-muted/30'
-                                                    )}
-                                                >
-                                                    <ArrowDownZA className="size-3.5" />
-                                                    {t('popover.nameDesc')}
-                                                </button>
-                                            </div>
-                                        )}
+                                        ) : null}
                                     </div>
                                 )}
 
@@ -528,7 +484,7 @@ export function Toolbar() {
             {/* 对话框通过 portal 渲染，统一包在隐藏容器中（display:none 不参与 flex 布局），
                 避免其触发器外层 div 作为 flex 子项在工具栏右侧产生逐页不同的间隔 */}
             <div className="hidden">
-                {/* 创建对话框 (channel/group/model) */}
+                {/* 创建对话框 (channel/group) */}
                 {toolbarItem !== 'site' && toolbarItem !== 'log' && (
                     <MorphingDialog open={createDialogOpen} onOpenChange={setCreateDialogOpen}>
                         <MorphingDialogTrigger>
