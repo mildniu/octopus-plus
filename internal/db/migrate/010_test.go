@@ -36,6 +36,7 @@ func TestMigrateGroupHealthTables(t *testing.T) {
 		&model.StatsDaily{},
 		&model.StatsHourly{},
 		&model.StatsModel{},
+		&model.ModelUsageHour{},
 		&model.StatsChannel{},
 		&model.StatsAPIKey{},
 		&model.StatsSiteModelHourly{},

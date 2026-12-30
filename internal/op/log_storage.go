@@ -33,7 +33,14 @@ func insertLogBatch(conn *gorm.DB, batch []model.RelayLog) error {
 				}
 			}
 		}
-		return tx.CreateInBatches(&batch, relayLogBatchSize).Error
+		if err := tx.CreateInBatches(&batch, relayLogBatchSize).Error; err != nil {
+			return err
+		}
+		ids := make([]int64, len(batch))
+		for i := range batch {
+			ids[i] = batch[i].ID
+		}
+		return model.AggregateRelayUsage(tx, ids)
 	})
 }
 

@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/bestruirui/octopus/internal/op"
 	"github.com/bestruirui/octopus/internal/server/middleware"
@@ -13,6 +14,10 @@ import (
 func init() {
 	router.NewGroupRouter("/api/v1/stats").
 		Use(middleware.Auth()).
+		AddRoute(
+			router.NewRoute("/models", http.MethodGet).
+				Handle(getModelUsage),
+		).
 		AddRoute(
 			router.NewRoute("/today", http.MethodGet).
 				Handle(getStatsToday),
@@ -58,4 +63,18 @@ func getStatsTotal(c *gin.Context) {
 
 func getStatsAPIKey(c *gin.Context) {
 	resp.Success(c, op.StatsAPIKeyList())
+}
+
+func getModelUsage(c *gin.Context) {
+	days, ok := map[string]int{"1": 1, "7": 7, "30": 30, "all": 0}[c.DefaultQuery("range", "1")]
+	if !ok {
+		resp.Error(c, http.StatusBadRequest, "invalid range")
+		return
+	}
+	report, err := op.ModelUsage(c.Request.Context(), days, c.Query("model"), time.Now())
+	if err != nil {
+		resp.Error(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	resp.Success(c, report)
 }

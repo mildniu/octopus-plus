@@ -93,6 +93,9 @@ func DBExportAll(ctx context.Context, includeLogs, includeStats bool) (*model.DB
 		if err := conn.Find(&d.StatsHourly).Error; err != nil {
 			return nil, fmt.Errorf("export stats_hourly: %w", err)
 		}
+		if err := conn.Find(&d.ModelUsageHours).Error; err != nil {
+			return nil, fmt.Errorf("export model_usage_hours: %w", err)
+		}
 		if err := conn.Find(&d.StatsModel).Error; err != nil {
 			return nil, fmt.Errorf("export stats_model: %w", err)
 		}
@@ -520,6 +523,11 @@ func DBImportIncremental(ctx context.Context, dump *model.DBDump) (*model.DBImpo
 				res.RowsAffected["stats_hourly"] = n
 			}
 
+			if n, err := createUpsertAll(tx, dump.ModelUsageHours, []clause.Column{{Name: "hour_bucket"}, {Name: "model_name"}}); err != nil {
+				return fmt.Errorf("import model_usage_hours: %w", err)
+			} else {
+				res.RowsAffected["model_usage_hours"] = n
+			}
 			// StatsModel: remap ChannelID, clear ID. Skip orphaned rows whose channel
 			// is not present in the dump, otherwise SQLite foreign keys can fail.
 			filteredStatsModel := make([]model.StatsModel, 0, len(dump.StatsModel))
@@ -866,6 +874,9 @@ func DBExportZip(ctx context.Context, w io.Writer, includeLogs, includeStats boo
 			return err
 		}
 		if err := writeZipTable(ctx, zw, conn, "stats_hourly.json", &[]model.StatsHourly{}); err != nil {
+			return err
+		}
+		if err := writeZipTable(ctx, zw, conn, "model_usage_hours.json", &[]model.ModelUsageHour{}); err != nil {
 			return err
 		}
 		if err := writeZipTable(ctx, zw, conn, "stats_model.json", &[]model.StatsModel{}); err != nil {
