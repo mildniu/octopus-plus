@@ -2,6 +2,8 @@ package db
 
 import (
 	"fmt"
+	"net/url"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 )
 
 var db *gorm.DB
+var logReader *gorm.DB
 
 func InitDB(dbType, dsn string, debug bool) error {
 	var err error
@@ -123,6 +126,31 @@ func InitDB(dbType, dsn string, debug bool) error {
 	if err := migrate.AfterAutoMigrate(db); err != nil {
 		return err
 	}
+	if dbType == "sqlite" {
+		if err := EnsureLogBlocks(db); err != nil {
+			return err
+		}
+		// A contains search may reconstruct many large bodies. Keep those
+		// scans off the single SQLite writer, including during migration.
+		if dsn != "" && dsn != ":memory:" && !strings.HasPrefix(dsn, "file:") {
+			path, err := filepath.Abs(dsn)
+			if err != nil {
+				return err
+			}
+			file := url.URL{Scheme: "file", Path: filepath.ToSlash(path), RawQuery: "mode=ro&_pragma=query_only(ON)&_pragma=busy_timeout(5000)"}
+			reader, err := gorm.Open(sqlite.Open(file.String()), &gorm.Config{Logger: logger.Discard})
+			if err != nil {
+				return fmt.Errorf("open log reader: %w", err)
+			}
+			pool, err := reader.DB()
+			if err != nil {
+				return err
+			}
+			pool.SetMaxOpenConns(1)
+			logReader = reader
+		}
+		return nil
+	}
 	// Postgres: schema changes during migrations can invalidate cached prepared plans
 	// (e.g. "cached plan must not change result type"). Clear them.
 	if db.Dialector != nil && db.Dialector.Name() == "postgres" {
@@ -160,7 +188,21 @@ func initPostgres(dsn string, config *gorm.Config) (*gorm.DB, error) {
 	return gorm.Open(postgres.Open(dsn), config)
 }
 
+// LogReader isolates log searches and usage reports from the SQLite writer.
+func LogReader() *gorm.DB {
+	if logReader != nil {
+		return logReader
+	}
+	return db
+}
+
 func Close() error {
+	if logReader != nil {
+		if pool, err := logReader.DB(); err == nil {
+			_ = pool.Close()
+		}
+		logReader = nil
+	}
 	sqlDB, err := db.DB()
 	if err != nil {
 		return err

@@ -45,7 +45,7 @@ cp -R web/out/. static/out/
 go test -tags jsoniter -count=1 ./...
 work=$(mktemp -d)
 CGO_ENABLED=0 go build -tags jsoniter -o "$work/octopus" .
-for suite in discovery sync matrix native; do
+for suite in discovery sync matrix native log-storage; do
   bash "scripts/regression/$suite.sh" "$work/octopus"
 done
 ```
@@ -68,3 +68,35 @@ git push origin refs/tags/v0.8.48-plus.2
 程序内更新检查本仓库的 latest 正式版，只接受 Plus 标签。更新器通过 GitHub Releases API 获取当前平台的安装包 ID、大小和 SHA-256，校验后替换程序。升级前应单独备份数据库和当前程序。仍使用旧更新地址的实例需要首次手动替换程序。Docker 部署应拉取新镜像并重建容器。
 
 同步上游后，重点检查 internal/conf/version.go、internal/update、web/src/lib/info.ts 和 .github/workflows，保留本仓库地址和标签策略。不要重新引入按上游标签强推 master 的工作流。
+
+## SQLite 日志正文去重
+
+启用历史日志并将保存天数设为 0，可以关闭按时间自动清理。手动清空仍会删除记录。请妥善保护数据库和备份，正文可能包含代码、密钥和附件。自动 WebDAV 备份不含历史日志。永久保留不会补回已过期、写入队列丢弃或客户端未发送的内容。
+
+新版自动对新写入的 SQLite 请求和响应正文去重。每条日志各自保存正文的 SHA-256 和有序块 ID 列表，共享块位于同一数据库的 `relay_log_blocks` 表。相同片段可以被多条日志引用，同一条消息在不同位置的出现顺序也会保留。列表仍逐次显示请求，详情、正文搜索和 ZIP 导出读取还原后的正文。旧的明文和 gzip 记录可直接读取。MySQL 和 PostgreSQL 继续使用原来的存储方式。
+
+### 迁移与检查
+
+先用 SQLite 在线备份接口保存一致的数据库副本。在副本上演练后，使用支持新格式的二进制启动服务，再对现有 SQLite 文件运行以下命令。CLI 直接打开指定文件，不启动 HTTP 或定时任务。
+
+```bash
+./octopus log-storage migrate data/data.db --pause 20ms
+./octopus log-storage verify data/data.db
+sqlite3 -readonly data/data.db 'PRAGMA quick_check;'
+```
+
+迁移每次只改一条日志，提交前读回并比较原文。中断后可重新运行，已经迁移的正文会校验并跳过。遇到校验错误会停止并输出记录 ID，当前事务回滚。请检查备份、磁盘和数据库完整性。避免同时运行多个迁移。迁移过程中会产生额外的写入和 WAL 流量，建议在低峰期操作。
+
+通过 `PRAGMA page_count`、`PRAGMA freelist_count` 和 `PRAGMA page_size` 区分文件大小和实际占用。释放的空间留给 SQLite 复用。完整数据库备份须包含共享块表，单独复制日志表无法还原正文。
+
+### 降级到旧版
+
+先暂停写入，保留当前完整版备份并预留足够的磁盘空间。用支持去重的新二进制将共享块还原为旧格式，再切换到旧版。不要直接用旧版读取共享块引用。恢复旧的数据库快照会丢失快照之后新增的请求和配置。
+
+```bash
+./octopus log-storage restore data/data.db
+./octopus log-storage verify data/data.db
+sqlite3 -readonly data/data.db 'SELECT count(*) FROM relay_log_blocks;'
+```
+
+正常恢复后块表为空。原有配置及请求统计保持不变。

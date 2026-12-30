@@ -267,15 +267,8 @@ func relayLogFlushPendingBatch(ctx context.Context, batchSize int) error {
 
 	start := time.Now()
 	conn := db.GetDB().WithContext(ctx)
-	if conn.Dialector.Name() == "sqlite" {
-		for i := range batch {
-			batch[i].RequestContent = model.PackLogText(batch[i].RequestContent)
-			batch[i].ResponseContent = model.PackLogText(batch[i].ResponseContent)
-		}
-	}
-	result := conn.CreateInBatches(&batch, relayLogBatchSize)
-	if result.Error != nil {
-		return result.Error
+	if err := insertLogBatch(conn, batch); err != nil {
+		return err
 	}
 	duration := time.Since(start)
 	log.Debugw("relay_log.flush", "batch_size", len(batch), "duration", duration.String(), "queue_length", RelayLogPendingLen())
@@ -543,6 +536,13 @@ func RelayLogList(ctx context.Context, startTime, endTime *int, channelIDs []int
 	return result.Logs, err
 }
 
+func logQueryDB(filter RelayLogListFilter) *gorm.DB {
+	if filter.KeywordScope == RelayLogKeywordScopeContent && filter.Keyword != "" {
+		return db.LogReader()
+	}
+	return db.GetDB()
+}
+
 // RelayLogListWithFilter 查询日志列表，支持时间、渠道、状态、关键字和 cursor 过滤。
 func RelayLogListWithFilter(ctx context.Context, filter RelayLogListFilter) (RelayLogListResult, error) {
 	enabled, err := SettingGetBool(model.SettingKeyRelayLogKeepEnabled)
@@ -628,7 +628,7 @@ func RelayLogListWithFilter(ctx context.Context, filter RelayLogListFilter) (Rel
 	if enabled {
 		if filter.WithTotal {
 			var dbCount int64
-			countQuery := db.GetDB().WithContext(ctx).Model(&model.RelayLog{})
+			countQuery := logQueryDB(filter).WithContext(ctx).Model(&model.RelayLog{})
 			countQuery = applyRelayLogDBFilters(countQuery, filter)
 			if err := countQuery.Count(&dbCount).Error; err != nil {
 				return RelayLogListResult{}, err
@@ -643,7 +643,7 @@ func RelayLogListWithFilter(ctx context.Context, filter RelayLogListFilter) (Rel
 				dbOffset = offset - cacheCount
 			}
 
-			query := db.GetDB().WithContext(ctx)
+			query := logQueryDB(filter).WithContext(ctx)
 			query = applyRelayLogDBFilters(query, filter)
 			query = selectRelayLogListFields(query, filter.IncludeContent)
 
@@ -676,7 +676,7 @@ func relayLogListCursor(ctx context.Context, filter RelayLogListFilter, cachedLo
 
 	if enabled && len(logs) < limit+1 {
 		remaining := limit + 1 - len(logs)
-		query := db.GetDB().WithContext(ctx)
+		query := logQueryDB(filter).WithContext(ctx)
 		query = applyRelayLogDBFilters(query, filter)
 		query = applyRelayLogCursor(query, filter.BeforeTime, filter.BeforeID)
 		query = selectRelayLogListFields(query, filter.IncludeContent)
@@ -784,6 +784,10 @@ func appendDedupedByID(logs []model.RelayLog, cachedSource []model.RelayLog, dbL
 }
 
 func RelayLogGet(ctx context.Context, id int64) (*model.RelayLog, error) {
+	return relayLogGet(ctx, id, true)
+}
+
+func relayLogGet(ctx context.Context, id int64, body bool) (*model.RelayLog, error) {
 	if item, ok := relayLogFindPending(id); ok {
 		return &item, nil
 	}
@@ -791,7 +795,7 @@ func RelayLogGet(ctx context.Context, id int64) (*model.RelayLog, error) {
 		return &item, nil
 	}
 	var entry model.RelayLog
-	if err := db.GetDB().WithContext(ctx).First(&entry, "id = ?", id).Error; err != nil {
+	if err := selectRelayLogListFields(db.GetDB().WithContext(ctx), body).First(&entry, "id = ?", id).Error; err != nil {
 		return nil, err
 	}
 	return &entry, nil
@@ -919,7 +923,7 @@ func applyRelayLogDBFilters(query *gorm.DB, filter RelayLogListFilter) *gorm.DB 
 		if filter.KeywordScope == RelayLogKeywordScopeContent {
 			requestField, responseField := "request_content", "response_content"
 			if query.Dialector.Name() == "sqlite" {
-				requestField, responseField = "oct_log_text(request_content)", "oct_log_text(response_content)"
+				requestField, responseField = model.LogSearchSQL("request_content"), model.LogSearchSQL("response_content")
 			}
 			query = query.Where(
 				"LOWER(request_model_name) LIKE ? ESCAPE '#' OR LOWER(actual_model_name) LIKE ? ESCAPE '#' OR LOWER(request_api_key_name) LIKE ? ESCAPE '#' OR LOWER(channel_name) LIKE ? ESCAPE '#' OR LOWER("+requestField+") LIKE ? ESCAPE '#' OR LOWER("+responseField+") LIKE ? ESCAPE '#' OR LOWER(error) LIKE ? ESCAPE '#'",

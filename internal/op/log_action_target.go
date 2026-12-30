@@ -52,7 +52,7 @@ func RelayLogSiteActionTargets(ctx context.Context, ids []int64) (map[int64]LogS
 		if id <= 0 {
 			continue
 		}
-		item, err := RelayLogGet(ctx, id)
+		item, err := relayLogGet(ctx, id, false)
 		if err != nil || item == nil {
 			continue
 		}

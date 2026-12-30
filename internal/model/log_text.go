@@ -4,10 +4,11 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/base64"
-	"gorm.io/gorm"
 	"io"
 	"strings"
 	"sync"
+
+	"gorm.io/gorm"
 )
 
 const packedLogPrefix = "octopus:gzip:v1:"
@@ -15,10 +16,11 @@ const maxPackedText = 64 << 20
 
 var gzipWriters = sync.Pool{New: func() any { w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed); return w }}
 
-// Pack only the private copy of a SQLite write batch. Short, incompressible,
-// and oversized bodies stay plain. The in-memory queue is never modified.
+// PackLogText encodes the legacy storage format for downgrades. Escape
+// reserved prefixes even when the original client payload is short.
 func PackLogText(s string) string {
-	if len(s) < 8192 || len(s) > maxPackedText {
+	reserved := strings.HasPrefix(s, LogBlockPrefix) || strings.HasPrefix(s, packedLogPrefix)
+	if (!reserved && len(s) < 8192) || len(s) > maxPackedText {
 		return s
 	}
 	var buf bytes.Buffer
@@ -28,7 +30,7 @@ func PackLogText(s string) string {
 	closeErr := w.Close()
 	w.Reset(io.Discard)
 	gzipWriters.Put(w)
-	if err != nil || closeErr != nil || base64.StdEncoding.EncodedLen(buf.Len())+len(packedLogPrefix) > len(s)*9/10 {
+	if err != nil || closeErr != nil || (!reserved && base64.StdEncoding.EncodedLen(buf.Len())+len(packedLogPrefix) > len(s)*9/10) {
 		return s
 	}
 	return packedLogPrefix + base64.StdEncoding.EncodeToString(buf.Bytes())
@@ -54,8 +56,13 @@ func UnpackLogText(s string) string {
 
 func (row *RelayLog) AfterFind(tx *gorm.DB) error {
 	if tx.Dialector.Name() == "sqlite" {
-		row.RequestContent = UnpackLogText(row.RequestContent)
-		row.ResponseContent = UnpackLogText(row.ResponseContent)
+		var err error
+		row.RequestContent, err = ReadLogBody(tx, row.RequestContent)
+		if err != nil {
+			return err
+		}
+		row.ResponseContent, err = ReadLogBody(tx, row.ResponseContent)
+		return err
 	}
 	return nil
 }

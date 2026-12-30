@@ -24,7 +24,7 @@ const (
 	// Some exported tables (for example relay_logs) have many columns, so a conservative
 	// row count avoids "too many SQL variables" during bulk insert/upsert.
 	dbImportBatchSize    = 20
-	dbExportLogBatchSize = 1000
+	dbExportLogBatchSize = 10
 )
 
 func DBExportAll(ctx context.Context, includeLogs, includeStats bool) (*model.DBDump, error) {
@@ -591,9 +591,9 @@ func DBImportIncremental(ctx context.Context, dump *model.DBDump) (*model.DBImpo
 			}
 		}
 
-		// 16. RelayLogs (Snowflake IDs - keep createDoNothing)
+		// 16. RelayLogs (keep existing Snowflake IDs and repack imported bodies)
 		if dump.IncludeLogs {
-			if n, err := createDoNothing(tx, dump.RelayLogs); err != nil {
+			if n, err := importLogBatch(tx, dump.RelayLogs); err != nil {
 				return fmt.Errorf("import relay_logs: %w", err)
 			} else {
 				res.RowsAffected["relay_logs"] = n
